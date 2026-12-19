@@ -19,6 +19,13 @@ All notable changes to the Anolis Device Provider Protocol (ADPP) are documented
   correct provider rejected the baseline call, so `test_l2_numeric_bounds_enforced`
   skipped that function and a broken bound check on it still passed. The value is
   now the minimum if declared, else `0` clamped to the maximum. (#82)
+- **The freshness-hint check rejects a `CODE_UNAVAILABLE` that only the hint
+  causes.** `test_min_timestamp_hint_is_not_fatal` accepted `CODE_UNAVAILABLE` on
+  a read with `min_timestamp` set whenever the hint-free read was `OK`, so a
+  provider that mapped an unmet hint to `CODE_UNAVAILABLE` passed the §7.3 gate.
+  It now repeats the pair, hinted read first. It fails only if the hinted read is
+  `CODE_UNAVAILABLE` and the hint-free read is `OK` on every round. A failure
+  that recovers, or that hits the hint-free read too, stays exempt. (#82)
 
 ## [v1.10.0] — 2026-11-03
 

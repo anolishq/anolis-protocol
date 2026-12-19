@@ -64,9 +64,11 @@ def assert_freshness_hint_not_fatal(read_response, codes: SimpleNamespace) -> No
     freshness **hint**, not a hard deadline. A provider that cannot satisfy it
     MUST return the best available values (``CODE_OK``) and indicate staleness via
     ``quality``/``Status.details`` — it MUST NOT, by itself, turn an otherwise-
-    readable signal into an error (notably ``CODE_DEADLINE_EXCEEDED``). A genuine
-    read failure (``CODE_UNAVAILABLE``) is unrelated and exempt; the caller first
-    establishes that a hint-free read of the same device succeeds."""
+    readable signal into an error (notably ``CODE_DEADLINE_EXCEEDED``). This
+    judges ONE response: ``CODE_UNAVAILABLE`` passes here because it may be a
+    genuine read failure, so the caller first establishes that a hint-free read of
+    the same device succeeds and, on ``CODE_UNAVAILABLE``, also runs
+    :func:`assert_unavailable_not_caused_by_hint`."""
     code = read_response.status.code
     if code in (codes.OK, codes.UNAVAILABLE):
         return
@@ -75,6 +77,39 @@ def assert_freshness_hint_not_fatal(read_response, codes: SimpleNamespace) -> No
         f"a read with min_timestamp set returned status CODE_{name} — §7.3 freshness is a "
         "best-effort hint that constrains *quality*, not *success*: return best-available "
         "values (CODE_OK) with QUALITY_STALE, not an error such as CODE_DEADLINE_EXCEEDED"
+    )
+
+
+def assert_unavailable_not_caused_by_hint(read, codes: SimpleNamespace, rounds: int = 2) -> None:
+    """semantics.md §7.3: a provider that returns an error *solely because the
+    freshness hint was unmet* is non-conformant, and ``CODE_UNAVAILABLE`` is as
+    much an error as ``CODE_DEADLINE_EXCEEDED``. Call this after a read with
+    ``min_timestamp`` set returned ``CODE_UNAVAILABLE`` following a hint-free read
+    that returned ``CODE_OK``; ``read(hinted)`` performs that read on the same
+    device and returns the response.
+
+    A genuine or transient ``CODE_UNAVAILABLE`` is exempt; a hint-caused one is
+    not. They differ in whether the hint-free read still succeeds, so repeat the
+    pair ``rounds`` times, hinted read first. The hint is the cause only if every
+    hinted read is ``CODE_UNAVAILABLE`` while the hint-free read straight after it
+    is ``CODE_OK`` every time. Anything else — a hinted read that succeeds, or a
+    hint-free read that is not ``CODE_OK`` — means the failure was not the hint:
+    the backend failed once and recovered, or it is down for hinted and hint-free
+    reads alike. Two hinted reads in a row mean a backend that fails on every
+    second call cannot look hint-caused. A hinted read that returns some other
+    error is judged by :func:`assert_freshness_hint_not_fatal`."""
+    for _ in range(rounds):
+        hinted = read(True)
+        if hinted.status.code != codes.UNAVAILABLE:
+            assert_freshness_hint_not_fatal(hinted, codes)
+            return
+        if read(False).status.code != codes.OK:
+            return
+    raise ConformanceFailure(
+        f"a read returned CODE_UNAVAILABLE on {rounds + 1} reads with min_timestamp set, each "
+        "time while the same read without it returned CODE_OK — the hint alone made the read "
+        "fail. §7.3: an unmet freshness hint constrains *quality*, not *success*; return "
+        "best-available values (CODE_OK) with QUALITY_STALE, not an error"
     )
 
 

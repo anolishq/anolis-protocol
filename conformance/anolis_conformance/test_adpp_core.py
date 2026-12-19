@@ -11,7 +11,12 @@ import time
 import pytest
 
 from . import spec
-from .checks import assert_freshness_hint_not_fatal, assert_get_health, assert_status_present
+from .checks import (
+    assert_freshness_hint_not_fatal,
+    assert_get_health,
+    assert_status_present,
+    assert_unavailable_not_caused_by_hint,
+)
 from .client import AdppClient
 from .profiles import SUPPORTED_CONFORMANCE_LEVEL
 
@@ -179,6 +184,14 @@ def test_min_timestamp_hint_is_not_fatal(ready_client: AdppClient, codes, status
         resp = ready_client.read_signals(d.device_id, min_timestamp=future)
         # The unmet freshness hint must not, by itself, fail the read.
         assert_freshness_hint_not_fatal(resp, codes)
+        if resp.status.code == codes.UNAVAILABLE:
+            # Possibly a genuine failure; not if the hint alone causes it.
+            assert_unavailable_not_caused_by_hint(
+                lambda hinted: ready_client.read_signals(
+                    d.device_id, min_timestamp=future if hinted else None
+                ),
+                codes,
+            )
         checked += 1
     if checked == 0:
         pytest.skip("no readable device declares signals")

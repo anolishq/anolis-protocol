@@ -24,6 +24,7 @@ from .checks import (
     assert_signal_ids_snake_case,
     assert_signalvalues_l2,
     assert_status_present,
+    assert_unavailable_not_caused_by_hint,
     check_host_implemented,
 )
 from .client import (
@@ -673,6 +674,7 @@ def read_exact(n):
     return b
 out = sys.stdout.buffer
 last_call = None
+nreads = 0
 while True:
     req = p.Request(); req.ParseFromString(read_exact(struct.unpack("<I", read_exact(4))[0]))
     resp = p.Response(); resp.request_id = req.request_id
@@ -707,6 +709,23 @@ while True:
             a.name = "setpoint"; a.type = p.VALUE_TYPE_INT64; a.max_int64 = -5
         else:
             a.name = "x"; a.type = p.VALUE_TYPE_DOUBLE; a.min_double = 0.0; a.max_double = 10.0
+    elif kind == "read_signals":
+        nreads += 1
+        hinted = req.read_signals.HasField("min_timestamp")
+        if mode == "hint_unavailable" and hinted:
+            status("CODE_UNAVAILABLE", "freshness not met")        # the hint alone fails the read
+        elif mode == "hint_deadline_exceeded" and hinted:
+            status("CODE_DEADLINE_EXCEEDED", "freshness not met")
+        elif mode == "unavailable_once_on_hint" and hinted and "seen" not in globals():
+            seen = True; status("CODE_UNAVAILABLE", "blip")
+        elif mode == "alternate" and nreads % 2 == 0:
+            status("CODE_UNAVAILABLE", "every second read fails")   # hinted or not
+        elif mode == "backend_goes_down" and nreads > 1:
+            status("CODE_UNAVAILABLE", "backend down")               # hinted or not
+        else:
+            resp.read_signals.device_id = req.read_signals.device_id
+            sv = resp.read_signals.values.add(); sv.signal_id = "s1"; sv.value.type = p.VALUE_TYPE_DOUBLE
+            sv.timestamp.seconds = int(time.time()); sv.quality = p.SignalValue.QUALITY_STALE if hinted else p.SignalValue.QUALITY_OK
     elif kind == "call":
         c = req.call
         now = time.monotonic()
@@ -847,3 +866,62 @@ def test_selftest_l2_bounds_exercise_int64_with_only_a_negative_max(dev_provider
     # never tested: the broken provider below passed the whole test.
     assert _harness_outcome(dev_provider, tmp_path, "int_max_only", _BOUNDS_TEST, level=2) == "passed"
     assert _harness_outcome(dev_provider, tmp_path, "int_max_unenforced", _BOUNDS_TEST, level=2) == "failed"
+
+
+# --- freshness hint: a hint-caused CODE_UNAVAILABLE ---
+
+_HINT_TEST = "test_min_timestamp_hint_is_not_fatal"
+
+
+def test_selftest_freshness_hint_conformant_provider_passes(dev_provider, tmp_path) -> None:
+    assert _harness_outcome(dev_provider, tmp_path, "good", _HINT_TEST, level=2) == "passed"
+
+
+@pytest.mark.parametrize("bad_mode", ["hint_unavailable", "hint_deadline_exceeded"])
+def test_selftest_freshness_hint_error_fails(dev_provider, tmp_path, bad_mode) -> None:
+    # OK without the hint, an error with it. DEADLINE_EXCEEDED was always caught;
+    # UNAVAILABLE passed on the strength of the exemption for a genuine failure.
+    assert _harness_outcome(dev_provider, tmp_path, bad_mode, _HINT_TEST, level=2) == "failed"
+
+
+@pytest.mark.parametrize("mode", ["unavailable_once_on_hint", "alternate", "backend_goes_down"])
+def test_selftest_freshness_hint_transient_unavailable_passes(dev_provider, tmp_path, mode) -> None:
+    # A failure that is not the hint: a blip, a backend that fails every second
+    # read, a backend that goes down after the first read. Each is UNAVAILABLE on a
+    # hinted read after an OK baseline and must stay exempt.
+    assert _harness_outcome(dev_provider, tmp_path, mode, _HINT_TEST, level=2) == "passed"
+
+
+def _scripted_reads(protocol, codes, script):
+    """A read(hinted) callable answering each call from ``script``, a list of
+    (expected_hinted, status name); it also fails the test on an unexpected call."""
+    calls = iter(script)
+
+    def read(hinted):
+        want_hinted, name = next(calls)
+        assert hinted is want_hinted, "reads must alternate hinted first, then hint-free"
+        resp = protocol.Response()
+        resp.status.code = protocol.Status.Code.Value(name)
+        return resp
+
+    return read
+
+
+@pytest.mark.parametrize(
+    "script,rejected",
+    [
+        ([(True, "CODE_UNAVAILABLE"), (False, "CODE_OK"), (True, "CODE_UNAVAILABLE"), (False, "CODE_OK")], True),
+        ([(True, "CODE_OK")], False),  # recovered
+        ([(True, "CODE_UNAVAILABLE"), (False, "CODE_UNAVAILABLE")], False),  # down either way
+        ([(True, "CODE_UNAVAILABLE"), (False, "CODE_OK"), (True, "CODE_OK")], False),  # recovered on the second try
+        ([(True, "CODE_UNAVAILABLE"), (False, "CODE_OK"), (True, "CODE_UNAVAILABLE"), (False, "CODE_INTERNAL")], False),
+        ([(True, "CODE_DEADLINE_EXCEEDED")], True),  # a hint-caused error of another kind
+    ],
+)
+def test_selftest_unavailable_not_caused_by_hint_validator(protocol, codes, script, rejected) -> None:
+    read = _scripted_reads(protocol, codes, script)
+    if rejected:
+        with pytest.raises(ConformanceFailure):
+            assert_unavailable_not_caused_by_hint(read, codes)
+    else:
+        assert_unavailable_not_caused_by_hint(read, codes)
