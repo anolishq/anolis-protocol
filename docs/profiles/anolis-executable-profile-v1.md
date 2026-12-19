@@ -49,10 +49,11 @@ satisfy this.
 | `config_schema_version` | **required** | Integer ≥ 1 — the version of **this envelope convention** (this document defines `1`), **not** the version of the `schema` it carries. It lets the envelope evolve (new keys, changed semantics) independently of any provider's config schema. Modeled on `conformance_level`. Gated by the harness (waivable). |
 | `schema` | **required** | A JSON object that is a **JSON Schema** for the provider's config. Content is provider-owned; the provider SHOULD declare its dialect via the schema's own `$schema` key (e.g. Draft 2020-12). The harness asserts shape, not content. |
 | `provider` | recommended | Provider identity — the `provider_name` from the `--provider-profile` manifest / Hello — so a client can map a config to the binary that owns it. |
+| `provider_version` | recommended | The version of the provider that wrote the envelope, as Hello reports it in `provider_version` — so a client can keep one schema per version. The workbench requires it to import a schema. |
 
 Provider-specific extra top-level keys are allowed. Only `config_schema_version`
-and `schema` are gated; `provider` is a recommended convention (as with the §3
-diagnostics keys).
+and `schema` are gated; `provider` and `provider_version` are recommended
+conventions (as with the §3 diagnostics keys).
 
 Bumping `config_schema_version` signals an **envelope** change (new required
 keys, changed semantics), independent of the provider's own config-schema
