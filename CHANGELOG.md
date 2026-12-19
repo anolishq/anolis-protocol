@@ -6,14 +6,16 @@ All notable changes to the Anolis Device Provider Protocol (ADPP) are documented
 
 ### Fixed
 
-- **L2 deadline tests take a checked handshake and an `OK` baseline.**
+- **L2 deadline tests take a checked handshake and compare with an `OK` call.**
   `test_l2_expired_deadline_exceeded` and
   `test_l2_malformed_deadline_is_invalid_argument` ignored the Hello and WaitReady
-  statuses and called with a bad deadline without first showing the same call
-  succeeds, so an unready provider failed as a deadline mismatch, and a failed
-  Hello skipped as "does not advertise supports_deadlines". A Hello or WaitReady
-  that is not `OK` now fails as a handshake failure; a function whose call is not
-  `OK` without a deadline is passed over, and the test skips when none is left. (#82)
+  statuses and never showed that the same call succeeds without a deadline. So an
+  unready provider failed as a deadline mismatch, and a failed Hello skipped as
+  "does not advertise supports_deadlines". A Hello or WaitReady that is not `OK` now
+  fails as a handshake failure. Each function is called with the bad deadline first
+  and then without one: `OK` to the first call fails the test, and a function that
+  does not answer `OK` to the second proves nothing and is passed over. The test
+  skips when none is left. (#82)
 - **L2 argument synthesis honours `max_int64`.** For an `INT64` argument with
   only a negative `max_int64`, the harness built `0`, which is out of range. A
   correct provider rejected the baseline call, so `test_l2_numeric_bounds_enforced`
@@ -26,12 +28,14 @@ All notable changes to the Anolis Device Provider Protocol (ADPP) are documented
   It now repeats the pair, hinted read first. It fails only if the hinted read is
   `CODE_UNAVAILABLE` and the hint-free read is `OK` on every round. A failure
   that recovers, or that hits the hint-free read too, stays exempt. (#82)
-- **L2 bounds, non-finite and deadline tests never call a function earlier than
-  its `min_interval_ms`.** The wait between calls was capped at 2 s, so a provider
-  that enforces an interval above 2 s refused the next call for rate, and the test
-  reported that as a bounds, non-finite or deadline failure. A function whose
-  interval is above the cap is now skipped, with the reason in the skip message;
-  the cap is unchanged. (#82)
+- **L2 bounds, non-finite and deadline tests never call a function earlier than its
+  `min_interval_ms`.** The wait between calls was capped at 2 s, so a provider that
+  enforces a longer interval refused the next call for rate, and the test reported
+  that as a bounds or non-finite failure. The cap is unchanged. A function with a
+  longer interval now gets one call per test, with the bad value or deadline:
+  accepting it still fails, and any other answer is not judged. The report names
+  each such function, in the skip message or in a warning. Waits also have a 50 ms
+  margin, for providers with a coarse clock. (#82)
 
 ## [v1.10.0] — 2026-11-03
 

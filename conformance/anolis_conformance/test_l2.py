@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import math
 import time
+import warnings
 
 import pytest
 
@@ -33,13 +34,6 @@ def _devices_with_caps(client: AdppClient):
     for d in client.list_devices().list_devices.devices:
         caps = client.describe_device(d.device_id).describe_device.capabilities
         yield d.device_id, caps
-
-
-def _first_device_with_functions(client: AdppClient):
-    for dev, caps in _devices_with_caps(client):
-        if caps.functions:
-            return dev, list(caps.functions)
-    return None, []
 
 
 def _numeric_types(protocol):
@@ -130,30 +124,45 @@ def _synth_required_args(protocol, fn):
 
 
 # Longest a test waits out a function's min_interval_ms between two calls to it.
-# A function declaring a longer interval is skipped, never called early: a
-# provider may enforce the interval (§6.3), and an early call is then refused
-# for rate, which is not the bounds or deadline behaviour under test.
+# A provider may enforce the interval (§6.3) and refuse an early call for rate,
+# which is not the behaviour under test. So a function declaring more gets ONE
+# call per test: every test has its own provider process, so that call is the
+# function's first and cannot be early.
 _MAX_INTERVAL_WAIT_S = 2.0
+# Added to every wait, for a provider whose clock ticks coarsely (about 16 ms on
+# Windows): waiting exactly the interval can read as just short of it.
+_INTERVAL_MARGIN_S = 0.05
 
 
 def _interval_too_long(fn) -> bool:
     return fn.policy.min_interval_ms / 1000.0 > _MAX_INTERVAL_WAIT_S
 
 
-def _too_long_note(skipped: list[str]) -> str:
-    """Why functions were passed over, for a skip message ('' when none were)."""
-    if not skipped:
+def _label(fn) -> str:
+    return f"{fn.name} ({fn.policy.min_interval_ms} ms)"
+
+
+def _too_long_note(once: list[str]) -> str:
+    """Which functions got a single call, for a skip message ('' when none did)."""
+    if not once:
         return ""
     return (
-        f"; {', '.join(skipped)} skipped: min_interval_ms above the "
-        f"{_MAX_INTERVAL_WAIT_S:g} s wait cap, so a second call would arrive early"
+        f"; called only once, because min_interval_ms is above the {_MAX_INTERVAL_WAIT_S:g} s "
+        f"wait cap: {', '.join(once)}"
     )
 
 
-def _wait(seconds: float) -> None:
-    """Sleep the whole interval; callers have checked it is within the cap."""
-    if seconds > 0:
-        time.sleep(seconds)
+def _warn_too_long(what: str, once: list[str]) -> None:
+    """Say so when a test that PASSES did not fully judge some functions: a skip
+    message is only seen when the whole test skips."""
+    if once:
+        warnings.warn(f"{what} not fully checked{_too_long_note(once)}", stacklevel=2)
+
+
+def _wait(fn) -> None:
+    """Wait out fn's declared interval; callers have checked it is within the cap."""
+    if fn.policy.min_interval_ms > 0:
+        time.sleep(fn.policy.min_interval_ms / 1000.0 + _INTERVAL_MARGIN_S)
 
 
 # ---- §3.2 pre-Hello (every non-Hello request kind) ---------------------
@@ -199,26 +208,48 @@ def test_l2_ok_signalvalues_have_timestamp_and_quality(
         pytest.skip("no device produced an OK read to validate")
 
 
+def _past_bounds(protocol, fn, base):
+    """(arg, which, bound, past, args) for each declared bound of fn that has a
+    representable value beyond it, args being a call that is only wrong there."""
+    for arg in fn.args:
+        if arg.type not in _numeric_types(protocol):
+            continue
+        for which, past_of in (("min", _just_below), ("max", _just_above)):
+            bound = _bound(arg, arg.type, which, protocol)
+            past = None if bound is None else past_of(arg.type, bound, protocol)
+            if past is not None:
+                yield arg, which, bound, past, {**base, arg.name: _make_value(protocol, arg.type, past)}
+
+
 # ---- §8.3 bounds → OUT_OF_RANGE (all numeric types, inclusive) ---------
 def test_l2_numeric_bounds_enforced(
     ready_client: AdppClient, codes, status_text, protocol
 ) -> None:
     numeric = _numeric_types(protocol)
     exercised = 0
-    too_long: list[str] = []
+    once: list[str] = []
     for dev, caps in _devices_with_caps(ready_client):
         for fn in caps.functions:
             base = _synth_required_args(protocol, fn)
             if base is None:
                 continue
             if _interval_too_long(fn):
-                too_long.append(f"{fn.name} ({fn.policy.min_interval_ms} ms)")
+                # One call, past the first bound that has a value beyond it. With
+                # no baseline a refusal proves nothing, but CODE_OK is a violation.
+                probe = next(_past_bounds(protocol, fn, base), None)
+                if probe is not None:
+                    once.append(_label(fn))
+                    arg, which, bound, past, oob = probe
+                    r = ready_client.call(dev, function_id=fn.function_id, args=oob)
+                    assert r.status.code != codes.OK, (
+                        f"{fn.name}/{arg.name}: value {past} past the {which} bound ({bound}) "
+                        f"must be CODE_OUT_OF_RANGE; got {status_text(r)}"
+                    )
                 continue
             # Sanity: with all required args valid the call must be accepted (OK,
             # not UNAVAILABLE) so a later out-of-bounds result isolates the bound.
             if ready_client.call(dev, function_id=fn.function_id, args=base).status.code != codes.OK:
                 continue
-            interval = fn.policy.min_interval_ms / 1000.0
             for arg in fn.args:
                 if arg.type not in numeric:
                     continue
@@ -227,7 +258,7 @@ def test_l2_numeric_bounds_enforced(
                     if bound is None:
                         continue
                     # Inclusive: the value AT the bound is valid.
-                    _wait(interval)
+                    _wait(fn)
                     at = dict(base)
                     at[arg.name] = _make_value(protocol, arg.type, bound)
                     r = ready_client.call(dev, function_id=fn.function_id, args=at)
@@ -238,7 +269,7 @@ def test_l2_numeric_bounds_enforced(
                     past = past_of(arg.type, bound, protocol)
                     if past is None:
                         continue  # no representable value beyond this bound
-                    _wait(interval)
+                    _wait(fn)
                     oob = dict(base)
                     oob[arg.name] = _make_value(protocol, arg.type, past)
                     r2 = ready_client.call(dev, function_id=fn.function_id, args=oob)
@@ -248,14 +279,15 @@ def test_l2_numeric_bounds_enforced(
                     )
                     exercised += 1
     if exercised == 0:
-        pytest.skip("no isolatable bounded numeric argument to exercise" + _too_long_note(too_long))
+        pytest.skip("no isolatable bounded numeric argument to exercise" + _too_long_note(once))
+    _warn_too_long("numeric bounds", once)
 
 
 @pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")], ids=["nan", "inf", "-inf"])
 def test_l2_non_finite_double_is_invalid_argument(
     ready_client: AdppClient, codes, status_text, protocol, bad
 ) -> None:
-    too_long: list[str] = []
+    once: list[str] = []
     for dev, caps in _devices_with_caps(ready_client):
         for fn in caps.functions:
             arg = next(
@@ -272,21 +304,28 @@ def test_l2_non_finite_double_is_invalid_argument(
             base = _synth_required_args(protocol, fn)
             if base is None:
                 continue
+            args = dict(base)
+            args[arg.name] = _make_value(protocol, protocol.VALUE_TYPE_DOUBLE, bad)
             if _interval_too_long(fn):
-                too_long.append(f"{fn.name} ({fn.policy.min_interval_ms} ms)")
+                # One call, as in the bounds test: only CODE_OK is conclusive.
+                once.append(_label(fn))
+                resp = ready_client.call(dev, function_id=fn.function_id, args=args)
+                assert resp.status.code != codes.OK, (
+                    f"{fn.name}/{arg.name}: non-finite double must be CODE_INVALID_ARGUMENT; "
+                    f"got {status_text(resp)}"
+                )
                 continue
             if ready_client.call(dev, function_id=fn.function_id, args=base).status.code != codes.OK:
                 continue
-            _wait(fn.policy.min_interval_ms / 1000.0)
-            args = dict(base)
-            args[arg.name] = _make_value(protocol, protocol.VALUE_TYPE_DOUBLE, bad)
+            _wait(fn)
             resp = ready_client.call(dev, function_id=fn.function_id, args=args)
             assert resp.status.code == codes.INVALID_ARGUMENT, (
                 f"{fn.name}/{arg.name}: non-finite double must be CODE_INVALID_ARGUMENT; "
                 f"got {status_text(resp)}"
             )
+            _warn_too_long("non-finite doubles", once)
             return
-    pytest.skip("no isolatable bounded-double function to exercise" + _too_long_note(too_long))
+    pytest.skip("no isolatable bounded-double function to exercise" + _too_long_note(once))
 
 
 # ---- §8.4 deadlines ----------------------------------------------------
@@ -319,70 +358,60 @@ def _ready_for_calls(client: AdppClient, codes, status_text):
     return meta
 
 
-def _deadline_target(client: AdppClient, codes, protocol):
-    """The first function a deadline test can isolate, as ((device_id, FunctionSpec, args),
-    names of functions passed over for a too-long min_interval_ms).
+def _check_bad_deadline(client: AdppClient, codes, status_text, protocol, deadline, want, what: str) -> None:
+    """Call functions with a bad ``deadline`` until one proves how it is handled.
 
-    Mirrors the bounds tests: the deadline result is only attributable to the
-    deadline when the same call, with the same arguments and no deadline, is
-    accepted (CODE_OK). A function that cannot be baselined (backend UNAVAILABLE,
-    arguments not synthesizable, a min_interval_ms past the wait cap) is passed
-    over. The target is None when no function can be isolated. The function's
-    declared min_interval_ms is waited out after the baseline call, before the
-    caller's next call to it.
+    The bad call goes FIRST, so a function that changes state when it succeeds
+    (``start``: OK once, then "already started") is judged before this harness has
+    changed anything. CODE_OK to it is a violation at once. Any other answer is
+    the deadline's doing only if the same call with no deadline is CODE_OK, so
+    that call follows, after the function's min_interval_ms. If it is not OK
+    (backend UNAVAILABLE, arguments the function refuses), the function proves
+    nothing and the next one is tried. The test skips when none proves anything.
+
+    A function whose min_interval_ms is past the wait cap gets only the bad call.
     """
-    too_long: list[str] = []
+    once: list[str] = []
     for dev, caps in _devices_with_caps(client):
         for fn in caps.functions:
             args = _synth_required_args(protocol, fn)
             if args is None:
                 continue
+            resp = client.call(dev, function_id=fn.function_id, args=args, deadline=deadline)
+            assert resp.status.code != codes.OK, f"{fn.name}: {what}; got {status_text(resp)}"
             if _interval_too_long(fn):
-                too_long.append(f"{fn.name} ({fn.policy.min_interval_ms} ms)")
+                once.append(_label(fn))
                 continue
+            _wait(fn)
             if client.call(dev, function_id=fn.function_id, args=args).status.code != codes.OK:
                 continue
-            _wait(fn.policy.min_interval_ms / 1000.0)
-            return (dev, fn, args), too_long
-    return None, too_long
+            assert resp.status.code == want, (
+                f"{fn.name}: {what}; got {status_text(resp)}, and CODE_OK with no deadline"
+            )
+            _warn_too_long("deadlines", once)
+            return
+    pytest.skip("no function answers CODE_OK without a deadline to compare with" + _too_long_note(once))
 
 
 def test_l2_expired_deadline_exceeded(
     client: AdppClient, codes, status_text, protocol
 ) -> None:
-    meta = _ready_for_calls(client, codes, status_text)
-    if meta.get("supports_deadlines") != "true":
+    if _ready_for_calls(client, codes, status_text).get("supports_deadlines") != "true":
         pytest.skip("provider does not advertise supports_deadlines")
-    target, too_long = _deadline_target(client, codes, protocol)
-    if target is None:
-        pytest.skip(
-            "no function returns OK without a deadline, so the deadline cannot be isolated"
-            + _too_long_note(too_long)
-        )
-    dev, fn, base = target
     past = (int(time.time()) - 3600, 0)  # an hour ago — already expired
-    resp = client.call(dev, function_id=fn.function_id, args=base, deadline=past)
-    assert resp.status.code == codes.DEADLINE_EXCEEDED, (
-        f"an already-expired deadline must yield CODE_DEADLINE_EXCEEDED; got {status_text(resp)}"
+    _check_bad_deadline(
+        client, codes, status_text, protocol, past, codes.DEADLINE_EXCEEDED,
+        "an already-expired deadline must yield CODE_DEADLINE_EXCEEDED",
     )
 
 
 def test_l2_malformed_deadline_is_invalid_argument(
     client: AdppClient, codes, status_text, protocol
 ) -> None:
-    meta = _ready_for_calls(client, codes, status_text)
-    if meta.get("supports_deadlines") != "true":
+    if _ready_for_calls(client, codes, status_text).get("supports_deadlines") != "true":
         pytest.skip("provider does not advertise supports_deadlines")
-    target, too_long = _deadline_target(client, codes, protocol)
-    if target is None:
-        pytest.skip(
-            "no function returns OK without a deadline, so the deadline cannot be isolated"
-            + _too_long_note(too_long)
-        )
-    dev, fn, base = target
     malformed = (int(time.time()), 2_000_000_000)  # nanos out of [0, 1e9)
-    resp = client.call(dev, function_id=fn.function_id, args=base, deadline=malformed)
-    assert resp.status.code == codes.INVALID_ARGUMENT, (
-        f"a malformed deadline (nanos out of range) must yield CODE_INVALID_ARGUMENT; "
-        f"got {status_text(resp)}"
+    _check_bad_deadline(
+        client, codes, status_text, protocol, malformed, codes.INVALID_ARGUMENT,
+        "a malformed deadline (nanos out of range) must yield CODE_INVALID_ARGUMENT",
     )

@@ -594,11 +594,17 @@ def mini_provider(tmp_path_factory) -> str:
     return str(path)
 
 
-def _harness_outcome(
+def _harness_outcome(*args, **kwargs) -> str:
+    """The outcome half of :func:`_harness_run`."""
+    return _harness_run(*args, **kwargs)[0]
+
+
+def _harness_run(
     mini_provider: str, tmp_path, mode: str, test_name: str, *, level: int = 1, env: dict | None = None
-) -> str:
+) -> tuple[str, str]:
     """Run one provider-mode test through the console-script entry point and
-    return its outcome: passed, failed, skipped or error (from the JUnit report).
+    return its outcome, passed, failed, skipped or error (from the JUnit report),
+    and what the harness printed.
     ``level`` is the conformance_level the provider's manifest declares; ``env``
     adds variables to the provider's environment."""
     import subprocess
@@ -619,7 +625,7 @@ def _harness_outcome(
             "--provider-bin", mini_provider,
             "--provider-config", str(cfg),
             "--provider-profile", str(profile),
-            "-k", test_name, f"--junitxml={report}", "-p", "no:cacheprovider",
+            "-k", test_name, f"--junitxml={report}", "-p", "no:cacheprovider", "-rs",
         ],
         capture_output=True, text=True, timeout=120, cwd=tmp_path, env=env,
     )
@@ -629,8 +635,8 @@ def _harness_outcome(
     )
     for tag in ("failure", "error", "skipped"):
         if cases[0].find(tag) is not None:
-            return {"failure": "failed", "error": "error", "skipped": "skipped"}[tag]
-    return "passed"
+            return {"failure": "failed", "error": "error", "skipped": "skipped"}[tag], proc.stdout
+    return "passed", proc.stdout
 
 
 @pytest.mark.parametrize(
@@ -658,11 +664,18 @@ def test_selftest_e2e_gating(mini_provider, tmp_path, test_name, bad_mode) -> No
 # MINI_MODE selects one misbehavior (or a backend condition); MINI_INTERVAL_MS
 # gives the function a min_interval_ms that the provider ENFORCES, answering a
 # call made inside the interval with FAILED_PRECONDITION (§6.3 permits it).
+# MINI_FIRST declares one more function, listed before set_x:
+#   refuses    always FAILED_PRECONDITION, deadline or not
+#   start      OK once, then FAILED_PRECONDITION; state is checked before the deadline
+#   long_good  conformant, takes the same x, min_interval_ms = 5000
+#   long_lax   the same, but accepts any x and ignores deadlines
 
 _DEV_SRC = r'''import math, os, struct, sys, time
 import protocol_pb2 as p
 mode = os.environ.get("MINI_MODE", "good")
 interval_ms = int(os.environ.get("MINI_INTERVAL_MS", "0"))
+first = os.environ.get("MINI_FIRST", "")
+started = False
 int_arg = mode.startswith("int_max")      # set_x(setpoint: int64, max_int64 = -5) instead
 def read_exact(n):
     b = b""
@@ -702,6 +715,12 @@ while True:
     elif kind == "describe_device":
         caps = resp.describe_device.capabilities
         sig = caps.signals.add(); sig.signal_id = "s1"
+        if first:
+            f2 = caps.functions.add(); f2.function_id = 2; f2.name = first
+            if first.startswith("long"):
+                f2.policy.min_interval_ms = 5000
+                a = f2.args.add(); a.name = "x"; a.required = True
+                a.type = p.VALUE_TYPE_DOUBLE; a.min_double = 0.0; a.max_double = 10.0
         fn = caps.functions.add(); fn.function_id = 1; fn.name = "set_x"
         fn.policy.min_interval_ms = interval_ms
         a = fn.args.add(); a.required = True
@@ -729,18 +748,28 @@ while True:
     elif kind == "call":
         c = req.call
         now = time.monotonic()
-        if mode == "backend_unavailable":
+        if c.function_id == 2 and first == "long_lax":
+            pass
+        elif c.function_id == 2 and (first == "refuses" or started):
+            status("CODE_FAILED_PRECONDITION", "already started" if started else "not now")
+        elif mode == "backend_unavailable":
             status("CODE_UNAVAILABLE", "backend not ready")
         elif interval_ms and last_call is not None and (now - last_call) * 1000 < interval_ms:
             status("CODE_FAILED_PRECONDITION", "min_interval not elapsed")
         else:
             last_call = now
             if c.HasField("deadline") and not (0 <= c.deadline.nanos < 1000000000):
-                if mode != "malformed_deadline_ignored":
+                if mode == "deadline_wrong_code":
+                    status("CODE_INTERNAL", "bad deadline")
+                elif mode != "malformed_deadline_ignored":
                     status("CODE_INVALID_ARGUMENT", "malformed deadline")
             elif c.HasField("deadline") and c.deadline.seconds < time.time():
-                if mode != "expired_deadline_ignored":
+                if mode == "deadline_wrong_code":
+                    status("CODE_INTERNAL", "bad deadline")
+                elif mode != "expired_deadline_ignored":
                     status("CODE_DEADLINE_EXCEEDED", "deadline expired")
+            elif c.function_id == 2 and first == "start":
+                started = True
             elif int_arg:
                 if c.args["setpoint"].int64_value > -5 and mode != "int_max_unenforced":
                     status("CODE_OUT_OF_RANGE", "setpoint above max")
@@ -779,11 +808,14 @@ def test_selftest_l2_deadline_conformant_provider_passes(dev_provider, tmp_path,
     [
         ("test_l2_expired_deadline_exceeded", "expired_deadline_ignored"),
         ("test_l2_malformed_deadline_is_invalid_argument", "malformed_deadline_ignored"),
+        ("test_l2_expired_deadline_exceeded", "deadline_wrong_code"),
+        ("test_l2_malformed_deadline_is_invalid_argument", "deadline_wrong_code"),
     ],
 )
 def test_selftest_l2_deadline_violation_still_fails(dev_provider, tmp_path, test_name, bad_mode) -> None:
     # The OK baseline must not make the deadline tests lax: a provider that
-    # accepts the call and ignores the bad deadline is a real violation.
+    # accepts the call and ignores the bad deadline is a real violation, and so
+    # is one that refuses it with another error code.
     assert _harness_outcome(dev_provider, tmp_path, bad_mode, test_name, level=2) == "failed"
 
 
@@ -966,3 +998,65 @@ def test_selftest_l2_interval_wait_does_not_hide_a_violation(dev_provider, tmp_p
     # interval, a provider that skips its bounds check is still rejected.
     out = _harness_outcome(dev_provider, tmp_path, bad_mode, test_name, level=2, env={"MINI_INTERVAL_MS": "300"})
     assert out == "failed"
+
+
+@pytest.mark.parametrize(
+    "test_name,bad_mode",
+    [
+        ("test_l2_numeric_bounds_enforced", "bounds_unenforced"),
+        ("test_l2_non_finite_double_is_invalid_argument[nan]", "non_finite_accepted"),
+        ("test_l2_expired_deadline_exceeded", "expired_deadline_ignored"),
+        ("test_l2_malformed_deadline_is_invalid_argument", "malformed_deadline_ignored"),
+    ],
+)
+def test_selftest_l2_interval_above_cap_still_catches_a_violation(dev_provider, tmp_path, test_name, bad_mode) -> None:
+    # The one call such a function gets carries the bad value, so accepting it is
+    # still caught. A skip here would let a real violation through the gate.
+    out = _harness_outcome(dev_provider, tmp_path, bad_mode, test_name, level=2, env={"MINI_INTERVAL_MS": "5000"})
+    assert out == "failed"
+
+
+@pytest.mark.parametrize("test_name", _INTERVAL_TESTS)
+def test_selftest_l2_long_interval_function_beside_a_good_one(dev_provider, tmp_path, test_name) -> None:
+    # Another function being fully checked must neither hide a violation in the
+    # long-interval one nor hide that it was only called once.
+    out = _harness_outcome(dev_provider, tmp_path, "good", test_name, level=2, env={"MINI_FIRST": "long_lax"})
+    assert out == "failed"
+    out, printed = _harness_run(dev_provider, tmp_path, "good", test_name, level=2, env={"MINI_FIRST": "long_good"})
+    assert out == "passed"
+    assert "not fully checked" in printed and "long_good (5000 ms)" in printed
+
+
+@pytest.mark.parametrize("test_name", _INTERVAL_TESTS)
+def test_selftest_l2_skip_names_the_long_interval_function(dev_provider, tmp_path, test_name) -> None:
+    out, printed = _harness_run(dev_provider, tmp_path, "good", test_name, level=2, env={"MINI_INTERVAL_MS": "2500"})
+    assert out == "skipped"
+    assert "set_x (2500 ms)" in printed
+
+
+# --- deadline tests: which function they judge, and in what order ---
+
+
+@pytest.mark.parametrize("test_name", _DEADLINE_TESTS)
+def test_selftest_l2_deadline_survives_a_function_that_works_once(dev_provider, tmp_path, test_name) -> None:
+    # start() is OK once and then refused whatever the deadline says. Calling it
+    # without a deadline first would make the harness cause the failure it reports.
+    out = _harness_outcome(dev_provider, tmp_path, "good", test_name, level=2, env={"MINI_FIRST": "start"})
+    assert out == "passed"
+
+
+@pytest.mark.parametrize(
+    "test_name,bad_mode",
+    [
+        ("test_l2_expired_deadline_exceeded", "expired_deadline_ignored"),
+        ("test_l2_malformed_deadline_is_invalid_argument", "malformed_deadline_ignored"),
+    ],
+)
+def test_selftest_l2_deadline_goes_past_a_function_that_always_refuses(
+    dev_provider, tmp_path, test_name, bad_mode
+) -> None:
+    # A function that refuses with or without a deadline proves nothing, so the
+    # next one is judged: passing when it is right, failing when it is not.
+    env = {"MINI_FIRST": "refuses"}
+    assert _harness_outcome(dev_provider, tmp_path, "good", test_name, level=2, env=env) == "passed"
+    assert _harness_outcome(dev_provider, tmp_path, bad_mode, test_name, level=2, env=env) == "failed"

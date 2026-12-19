@@ -169,8 +169,15 @@ with a provider-specific fixture; the suite does not claim these:
   Hello or WaitReady that is not `OK` is a handshake failure, not a skip.
 - a function whose `FunctionPolicy.min_interval_ms` is above 2 s. The tests wait
   out a function's declared interval between calls to it, never less, but cap the
-  wait at 2 s to keep CI bounded, so the bounds / non-finite / deadline tests skip
-  such a function with the reason in the skip message.
+  wait at 2 s to keep CI bounded. Such a function gets one call per test, with the
+  bad value or the bad deadline. Accepting it (`OK`) fails the test. Any other
+  answer proves nothing without a second call, so a wrong error code, or a second
+  bound, goes unchecked. The report names the function: in the skip message when
+  the whole test skips, in a warning when it passes on other functions.
+- the freshness-hint check needs an error on every one of three hinted reads while
+  the hint-free reads between them succeed. A provider that serves cached values
+  but answers a hinted read only from the bus fails it whenever the bus is down:
+  under §7.3 the cached value is the best available one.
 
 ## Provider-side concerns (#25)
 
