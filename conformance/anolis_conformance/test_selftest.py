@@ -666,6 +666,7 @@ def test_selftest_e2e_gating(mini_provider, tmp_path, test_name, bad_mode) -> No
 # call made inside the interval with FAILED_PRECONDITION (§6.3 permits it).
 # MINI_FIRST declares one more function, listed before set_x:
 #   refuses    always FAILED_PRECONDITION, deadline or not
+#   cold       UNAVAILABLE to its first call, deadline or not, then conformant
 #   start      OK once, then FAILED_PRECONDITION; state is checked before the deadline
 #   long_good  conformant, takes the same x, min_interval_ms = 5000
 #   long_lax   the same, but accepts any x and ignores deadlines
@@ -675,7 +676,7 @@ import protocol_pb2 as p
 mode = os.environ.get("MINI_MODE", "good")
 interval_ms = int(os.environ.get("MINI_INTERVAL_MS", "0"))
 first = os.environ.get("MINI_FIRST", "")
-started = False
+started = warm = False
 int_arg = mode.startswith("int_max")      # set_x(setpoint: int64, max_int64 = -5) instead
 def read_exact(n):
     b = b""
@@ -752,6 +753,8 @@ while True:
             pass
         elif c.function_id == 2 and (first == "refuses" or started):
             status("CODE_FAILED_PRECONDITION", "already started" if started else "not now")
+        elif c.function_id == 2 and first == "cold" and not warm:
+            warm = True; status("CODE_UNAVAILABLE", "waking up")
         elif mode == "backend_unavailable":
             status("CODE_UNAVAILABLE", "backend not ready")
         elif interval_ms and last_call is not None and (now - last_call) * 1000 < interval_ms:
@@ -1038,10 +1041,15 @@ def test_selftest_l2_skip_names_the_long_interval_function(dev_provider, tmp_pat
 
 
 @pytest.mark.parametrize("test_name", _DEADLINE_TESTS)
-def test_selftest_l2_deadline_survives_a_function_that_works_once(dev_provider, tmp_path, test_name) -> None:
-    # start() is OK once and then refused whatever the deadline says. Calling it
+@pytest.mark.parametrize("first", ["start", "cold"])
+def test_selftest_l2_deadline_survives_a_function_whose_first_call_differs(
+    dev_provider, tmp_path, test_name, first
+) -> None:
+    # start() is OK once and then refused whatever the deadline says: calling it
     # without a deadline first would make the harness cause the failure it reports.
-    out = _harness_outcome(dev_provider, tmp_path, "good", test_name, level=2, env={"MINI_FIRST": "start"})
+    # cold() is refused once and then right: its first answer is not about the
+    # deadline that happened to be on the call.
+    out = _harness_outcome(dev_provider, tmp_path, "good", test_name, level=2, env={"MINI_FIRST": first})
     assert out == "passed"
 
 

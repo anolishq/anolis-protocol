@@ -12,10 +12,11 @@ All notable changes to the Anolis Device Provider Protocol (ADPP) are documented
   statuses and never showed that the same call succeeds without a deadline. So an
   unready provider failed as a deadline mismatch, and a failed Hello skipped as
   "does not advertise supports_deadlines". A Hello or WaitReady that is not `OK` now
-  fails as a handshake failure. Each function is called with the bad deadline first
-  and then without one: `OK` to the first call fails the test, and a function that
-  does not answer `OK` to the second proves nothing and is passed over. The test
-  skips when none is left. (#82)
+  fails as a handshake failure. Functions are called with the bad deadline first and
+  then without one, until one proves something: `OK` to the first call fails the
+  test, a wrong code is confirmed by a second try before it fails, and a function
+  that does not answer `OK` to the plain call is passed over. The test skips when
+  none is left. (#82)
 - **L2 argument synthesis honours `max_int64`.** For an `INT64` argument with
   only a negative `max_int64`, the harness built `0`, which is out of range. A
   correct provider rejected the baseline call, so `test_l2_numeric_bounds_enforced`
@@ -32,9 +33,9 @@ All notable changes to the Anolis Device Provider Protocol (ADPP) are documented
   `min_interval_ms`.** The wait between calls was capped at 2 s, so a provider that
   enforces a longer interval refused the next call for rate, and the test reported
   that as a bounds or non-finite failure. The cap is unchanged. A function with a
-  longer interval now gets one call per test, with the bad value or deadline:
-  accepting it still fails, and any other answer is not judged. The report names
-  each such function, in the skip message or in a warning. Waits also have a 50 ms
+  longer interval that a test reaches now gets one call, with the bad value or
+  deadline: accepting it still fails, and any other answer is not judged. The
+  report names each one, in the skip message or in a warning. Waits also have a 50 ms
   margin, for providers with a coarse clock. (#82)
 
 ## [v1.10.0] — 2026-11-03

@@ -171,9 +171,13 @@ with a provider-specific fixture; the suite does not claim these:
   out a function's declared interval between calls to it, never less, but cap the
   wait at 2 s to keep CI bounded. Such a function gets one call per test, with the
   bad value or the bad deadline. Accepting it (`OK`) fails the test. Any other
-  answer proves nothing without a second call, so a wrong error code, or a second
-  bound, goes unchecked. The report names the function: in the skip message when
-  the whole test skips, in a warning when it passes on other functions.
+  answer proves nothing without a second call, so a wrong error code, a refused
+  value at the bound itself, or a second bound goes unchecked. The report names
+  each function it treated this way: in the skip message when the whole test
+  skips, in a warning when it passes on other functions.
+- every function: the non-finite and deadline tests stop at the first function
+  that proves something, so functions listed after it are not called. The bounds
+  test goes through them all.
 - the freshness-hint check needs an error on every one of three hinted reads while
   the hint-free reads between them succeed. A provider that serves cached values
   but answers a hinted read only from the bus fails it whenever the bus is down:

@@ -367,7 +367,10 @@ def _check_bad_deadline(client: AdppClient, codes, status_text, protocol, deadli
     the deadline's doing only if the same call with no deadline is CODE_OK, so
     that call follows, after the function's min_interval_ms. If it is not OK
     (backend UNAVAILABLE, arguments the function refuses), the function proves
-    nothing and the next one is tried. The test skips when none proves anything.
+    nothing and the next one is tried. A wrong code followed by CODE_OK is checked
+    once more, because the first call may have failed for a reason of its own.
+    The test stops at the first function that proves something, and skips when
+    none does.
 
     A function whose min_interval_ms is past the wait cap gets only the bad call.
     """
@@ -385,9 +388,16 @@ def _check_bad_deadline(client: AdppClient, codes, status_text, protocol, deadli
             _wait(fn)
             if client.call(dev, function_id=fn.function_id, args=args).status.code != codes.OK:
                 continue
-            assert resp.status.code == want, (
-                f"{fn.name}: {what}; got {status_text(resp)}, and CODE_OK with no deadline"
-            )
+            if resp.status.code != want:
+                # Or the first call failed for its own reason (a backend waking up,
+                # one bus error) and spent it. Ask again: the right answer,
+                # now that a plain call works, settles it.
+                _wait(fn)
+                again = client.call(dev, function_id=fn.function_id, args=args, deadline=deadline)
+                assert again.status.code == want, (
+                    f"{fn.name}: {what}; got {status_text(resp)}, then CODE_OK with no deadline, "
+                    f"then {status_text(again)} with the same bad deadline"
+                )
             _warn_too_long("deadlines", once)
             return
     pytest.skip("no function answers CODE_OK without a deadline to compare with" + _too_long_note(once))
