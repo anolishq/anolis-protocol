@@ -93,7 +93,12 @@ def _synth_value(protocol, arg):
     if arg.type == protocol.VALUE_TYPE_BOOL:
         v.bool_value = False
     elif arg.type == protocol.VALUE_TYPE_INT64:
-        v.int64_value = arg.min_int64 if arg.HasField("min_int64") else 0
+        # The min if declared, else 0 clamped to the max: a max below 0 would
+        # otherwise make the synthesized value itself out of range.
+        if arg.HasField("min_int64"):
+            v.int64_value = arg.min_int64
+        else:
+            v.int64_value = min(0, arg.max_int64) if arg.HasField("max_int64") else 0
     elif arg.type == protocol.VALUE_TYPE_UINT64:
         v.uint64_value = arg.min_uint64 if arg.HasField("min_uint64") else 0
     elif arg.type == protocol.VALUE_TYPE_DOUBLE:

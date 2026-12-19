@@ -14,6 +14,11 @@ All notable changes to the Anolis Device Provider Protocol (ADPP) are documented
   Hello skipped as "does not advertise supports_deadlines". A Hello or WaitReady
   that is not `OK` now fails as a handshake failure; a function whose call is not
   `OK` without a deadline is passed over, and the test skips when none is left. (#82)
+- **L2 argument synthesis honours `max_int64`.** For an `INT64` argument with
+  only a negative `max_int64`, the harness built `0`, which is out of range. A
+  correct provider rejected the baseline call, so `test_l2_numeric_bounds_enforced`
+  skipped that function and a broken bound check on it still passed. The value is
+  now the minimum if declared, else `0` clamped to the maximum. (#82)
 
 ## [v1.10.0] — 2026-11-03
 

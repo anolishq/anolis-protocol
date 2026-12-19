@@ -34,6 +34,7 @@ from .client import (
     ProviderHang,
 )
 from .profiles import load_profile
+from .test_l2 import _INT64_MAX, _INT64_MIN, _UINT64_MAX, _synth_value
 
 # A single fake provider; FAKE_MODE selects the misbehavior. It reads one request
 # frame, then acts. Response-building modes import the installed protobufs. The
@@ -651,7 +652,8 @@ def test_selftest_e2e_gating(mini_provider, tmp_path, test_name, bad_mode) -> No
 # --- L2 / device-bearing scripted provider ---
 #
 # A conformant L2 provider with one device, one signal and one function
-# `set_x(x: double in [0, 10], required)`, that advertises supports_deadlines.
+# `set_x(x: double in [0, 10], required)`, that advertises supports_deadlines and
+# enforces the bounds (§8.3).
 # MINI_MODE selects one misbehavior (or a backend condition); MINI_INTERVAL_MS
 # gives the function a min_interval_ms that the provider ENFORCES, answering a
 # call made inside the interval with FAILED_PRECONDITION (§6.3 permits it).
@@ -660,6 +662,7 @@ _DEV_SRC = r'''import math, os, struct, sys, time
 import protocol_pb2 as p
 mode = os.environ.get("MINI_MODE", "good")
 interval_ms = int(os.environ.get("MINI_INTERVAL_MS", "0"))
+int_arg = mode.startswith("int_max")      # set_x(setpoint: int64, max_int64 = -5) instead
 def read_exact(n):
     b = b""
     while len(b) < n:
@@ -699,8 +702,11 @@ while True:
         sig = caps.signals.add(); sig.signal_id = "s1"
         fn = caps.functions.add(); fn.function_id = 1; fn.name = "set_x"
         fn.policy.min_interval_ms = interval_ms
-        a = fn.args.add(); a.name = "x"; a.type = p.VALUE_TYPE_DOUBLE; a.required = True
-        a.min_double = 0.0; a.max_double = 10.0
+        a = fn.args.add(); a.required = True
+        if int_arg:
+            a.name = "setpoint"; a.type = p.VALUE_TYPE_INT64; a.max_int64 = -5
+        else:
+            a.name = "x"; a.type = p.VALUE_TYPE_DOUBLE; a.min_double = 0.0; a.max_double = 10.0
     elif kind == "call":
         c = req.call
         now = time.monotonic()
@@ -716,6 +722,16 @@ while True:
             elif c.HasField("deadline") and c.deadline.seconds < time.time():
                 if mode != "expired_deadline_ignored":
                     status("CODE_DEADLINE_EXCEEDED", "deadline expired")
+            elif int_arg:
+                if c.args["setpoint"].int64_value > -5 and mode != "int_max_unenforced":
+                    status("CODE_OUT_OF_RANGE", "setpoint above max")
+            else:
+                v = c.args["x"].double_value
+                if not math.isfinite(v):
+                    if mode != "non_finite_accepted":
+                        status("CODE_INVALID_ARGUMENT", "non-finite")
+                elif (v < 0 or v > 10) and mode != "bounds_unenforced":
+                    status("CODE_OUT_OF_RANGE", "x out of range")
     else:
         status("CODE_UNIMPLEMENTED")
     data = resp.SerializeToString()
@@ -772,3 +788,62 @@ def test_selftest_l2_deadline_failed_handshake_fails(dev_provider, tmp_path, tes
 @pytest.mark.parametrize("test_name", _DEADLINE_TESTS)
 def test_selftest_l2_deadline_skips_without_supports_deadlines(dev_provider, tmp_path, test_name) -> None:
     assert _harness_outcome(dev_provider, tmp_path, "no_deadlines", test_name, level=2) == "skipped"
+
+
+# --- L2 argument synthesis, and the bounds tests that depend on it ---
+
+
+def _argspec(protocol, vtype, **bounds):
+    a = protocol.ArgSpec(name="a", type=vtype, required=True)
+    for k, v in bounds.items():
+        setattr(a, k, v)
+    return a
+
+
+@pytest.mark.parametrize(
+    "bounds",
+    [
+        {},
+        {"min_int64": -5}, {"min_int64": 5}, {"min_int64": _INT64_MIN}, {"min_int64": _INT64_MAX},
+        {"max_int64": -5}, {"max_int64": 0}, {"max_int64": 7}, {"max_int64": _INT64_MIN}, {"max_int64": _INT64_MAX},
+        {"min_int64": -9, "max_int64": -3}, {"min_int64": 3, "max_int64": 9}, {"min_int64": -3, "max_int64": 3},
+        {"min_int64": -4, "max_int64": -4}, {"min_int64": _INT64_MIN, "max_int64": _INT64_MAX},
+    ],
+)
+def test_selftest_synth_value_int64_in_bounds(protocol, bounds) -> None:
+    v = _synth_value(protocol, _argspec(protocol, protocol.VALUE_TYPE_INT64, **bounds))
+    assert bounds.get("min_int64", _INT64_MIN) <= v.int64_value <= bounds.get("max_int64", _INT64_MAX), (bounds, v.int64_value)
+
+
+@pytest.mark.parametrize(
+    "bounds",
+    [
+        {},
+        {"min_uint64": 5}, {"min_uint64": _UINT64_MAX},
+        {"max_uint64": 0}, {"max_uint64": 7}, {"max_uint64": _UINT64_MAX},
+        {"min_uint64": 3, "max_uint64": 9}, {"min_uint64": 4, "max_uint64": 4}, {"min_uint64": 0, "max_uint64": _UINT64_MAX},
+    ],
+)
+def test_selftest_synth_value_uint64_in_bounds(protocol, bounds) -> None:
+    v = _synth_value(protocol, _argspec(protocol, protocol.VALUE_TYPE_UINT64, **bounds))
+    assert bounds.get("min_uint64", 0) <= v.uint64_value <= bounds.get("max_uint64", _UINT64_MAX), (bounds, v.uint64_value)
+
+
+@pytest.mark.parametrize(
+    "bounds",
+    [{}, {"min_double": -2.5}, {"max_double": -2.5}, {"max_double": 6.5}, {"min_double": 1.5, "max_double": 9.5}],
+)
+def test_selftest_synth_value_double_in_bounds(protocol, bounds) -> None:
+    v = _synth_value(protocol, _argspec(protocol, protocol.VALUE_TYPE_DOUBLE, **bounds))
+    assert bounds.get("min_double", -float("inf")) <= v.double_value <= bounds.get("max_double", float("inf")), (bounds, v.double_value)
+
+
+_BOUNDS_TEST = "test_l2_numeric_bounds_enforced"
+
+
+def test_selftest_l2_bounds_exercise_int64_with_only_a_negative_max(dev_provider, tmp_path) -> None:
+    # An INT64 argument with only max_int64 = -5. The synthesized baseline was 0,
+    # which a correct provider rejects, so the function was skipped and its bound
+    # never tested: the broken provider below passed the whole test.
+    assert _harness_outcome(dev_provider, tmp_path, "int_max_only", _BOUNDS_TEST, level=2) == "passed"
+    assert _harness_outcome(dev_provider, tmp_path, "int_max_unenforced", _BOUNDS_TEST, level=2) == "failed"
