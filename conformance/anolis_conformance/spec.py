@@ -8,8 +8,7 @@ from __future__ import annotations
 
 from types import ModuleType, SimpleNamespace
 
-# The wire protocol version string the runtime requires. (handshake.proto's
-# comment says "1" but the runtime + every provider require/emit "v1".)
+# The wire protocol version string ("v1"), as documented in handshake.proto.
 PROTOCOL_VERSION = "v1"
 
 # Hello metadata keys every provider must advertise (extras allowed) + the
