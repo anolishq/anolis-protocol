@@ -24,6 +24,7 @@ from .checks import (
     assert_signal_ids_snake_case,
     assert_signalvalues_l2,
     assert_status_present,
+    assert_unavailable_not_caused_by_hint,
     check_host_implemented,
 )
 from .client import (
@@ -34,6 +35,7 @@ from .client import (
     ProviderHang,
 )
 from .profiles import load_profile
+from .test_l2 import _INT64_MAX, _INT64_MIN, _UINT64_MAX, _synth_value
 
 # A single fake provider; FAKE_MODE selects the misbehavior. It reads one request
 # frame, then acts. Response-building modes import the installed protobufs. The
@@ -592,18 +594,30 @@ def mini_provider(tmp_path_factory) -> str:
     return str(path)
 
 
-def _harness_outcome(mini_provider: str, tmp_path, mode: str, test_name: str) -> str:
+def _harness_outcome(*args, **kwargs) -> str:
+    """The outcome half of :func:`_harness_run`."""
+    return _harness_run(*args, **kwargs)[0]
+
+
+def _harness_run(
+    mini_provider: str, tmp_path, mode: str, test_name: str, *, level: int = 1, env: dict | None = None
+) -> tuple[str, str]:
     """Run one provider-mode test through the console-script entry point and
-    return its outcome: passed, failed, skipped or error (from the JUnit report)."""
+    return its outcome, passed, failed, skipped or error (from the JUnit report),
+    and what the harness printed.
+    ``level`` is the conformance_level the provider's manifest declares; ``env``
+    adds variables to the provider's environment."""
     import subprocess
     import xml.etree.ElementTree as ET
 
     cfg = tmp_path / "mini.yaml"
     cfg.write_text("{}\n")
     profile = tmp_path / "mini.toml"
-    profile.write_text('provider_name = "mini"\nhas_mock_devices = false\nconformance_level = 1\n')
-    report = tmp_path / f"{mode}-{test_name}.xml"
-    env = {**os.environ, "MINI_MODE": mode}
+    profile.write_text(
+        f'provider_name = "mini"\nhas_mock_devices = false\nconformance_level = {level}\n'
+    )
+    report = tmp_path / f"{mode}-{test_name}-{level}.xml"
+    env = {**os.environ, "MINI_MODE": mode, **(env or {})}
     proc = subprocess.run(
         [
             sys.executable, "-c",
@@ -611,7 +625,7 @@ def _harness_outcome(mini_provider: str, tmp_path, mode: str, test_name: str) ->
             "--provider-bin", mini_provider,
             "--provider-config", str(cfg),
             "--provider-profile", str(profile),
-            "-k", test_name, f"--junitxml={report}", "-p", "no:cacheprovider",
+            "-k", test_name, f"--junitxml={report}", "-p", "no:cacheprovider", "-rs",
         ],
         capture_output=True, text=True, timeout=120, cwd=tmp_path, env=env,
     )
@@ -621,8 +635,8 @@ def _harness_outcome(mini_provider: str, tmp_path, mode: str, test_name: str) ->
     )
     for tag in ("failure", "error", "skipped"):
         if cases[0].find(tag) is not None:
-            return {"failure": "failed", "error": "error", "skipped": "skipped"}[tag]
-    return "passed"
+            return {"failure": "failed", "error": "error", "skipped": "skipped"}[tag], proc.stdout
+    return "passed", proc.stdout
 
 
 @pytest.mark.parametrize(
@@ -640,3 +654,417 @@ def test_selftest_e2e_gating(mini_provider, tmp_path, test_name, bad_mode) -> No
     assert good == "passed", f"{test_name} must pass a conformant provider at L1; got {good}"
     bad = _harness_outcome(mini_provider, tmp_path, bad_mode, test_name)
     assert bad == "failed", f"{test_name} must FAIL a provider in mode {bad_mode} at L1; got {bad}"
+
+
+# --- L2 / device-bearing scripted provider ---
+#
+# A conformant L2 provider with one device, one signal and one function
+# `set_x(x: double in [0, 10], required)`, that advertises supports_deadlines and
+# enforces the bounds (§8.3).
+# MINI_MODE selects one misbehavior (or a backend condition); MINI_INTERVAL_MS
+# gives the function a min_interval_ms that the provider ENFORCES, answering a
+# call made inside the interval with FAILED_PRECONDITION (§6.3 permits it).
+# MINI_FIRST declares one more function, listed before set_x:
+#   refuses    always FAILED_PRECONDITION, deadline or not
+#   cold       UNAVAILABLE to its first call, deadline or not, then conformant
+#   start      OK once, then FAILED_PRECONDITION; state is checked before the deadline
+#   long_good  conformant, takes the same x, min_interval_ms = 5000
+#   long_lax   the same, but accepts any x and ignores deadlines
+
+_DEV_SRC = r'''import math, os, struct, sys, time
+import protocol_pb2 as p
+mode = os.environ.get("MINI_MODE", "good")
+interval_ms = int(os.environ.get("MINI_INTERVAL_MS", "0"))
+first = os.environ.get("MINI_FIRST", "")
+started = warm = False
+int_arg = mode.startswith("int_max")      # set_x(setpoint: int64, max_int64 = -5) instead
+def read_exact(n):
+    b = b""
+    while len(b) < n:
+        c = sys.stdin.buffer.read(n - len(b))
+        if not c:
+            sys.exit(0)
+        b += c
+    return b
+out = sys.stdout.buffer
+last_call = None
+nreads = 0
+while True:
+    req = p.Request(); req.ParseFromString(read_exact(struct.unpack("<I", read_exact(4))[0]))
+    resp = p.Response(); resp.request_id = req.request_id
+    def status(name, message=""):
+        resp.status.code = p.Status.Code.Value(name); resp.status.message = message
+    status("CODE_OK")
+    kind = req.WhichOneof("payload")
+    if kind == "hello":
+        if mode == "hello_fails":
+            status("CODE_UNAVAILABLE", "starting")
+        else:
+            resp.hello.protocol_version = "v1"; resp.hello.provider_name = "mini"
+            md = resp.hello.metadata
+            md["transport"] = "stdio+uint32_le"; md["max_frame_bytes"] = "1048576"
+            md["supports_wait_ready"] = "true" if mode == "wait_ready_unavailable" else "false"
+            md["supports_deadlines"] = "false" if mode == "no_deadlines" else "true"
+            md["conformance_level"] = "2"
+    elif kind == "wait_ready":
+        if mode == "wait_ready_unavailable":
+            status("CODE_UNAVAILABLE", "backend not ready")
+        else:
+            resp.wait_ready.SetInParent()
+    elif kind == "list_devices":
+        d = resp.list_devices.devices.add(); d.device_id = "dev0"; d.provider_name = "mini"
+    elif kind == "describe_device":
+        caps = resp.describe_device.capabilities
+        sig = caps.signals.add(); sig.signal_id = "s1"
+        if first:
+            f2 = caps.functions.add(); f2.function_id = 2; f2.name = first
+            if first.startswith("long"):
+                f2.policy.min_interval_ms = 5000
+                a = f2.args.add(); a.name = "x"; a.required = True
+                a.type = p.VALUE_TYPE_DOUBLE; a.min_double = 0.0; a.max_double = 10.0
+        fn = caps.functions.add(); fn.function_id = 1; fn.name = "set_x"
+        fn.policy.min_interval_ms = interval_ms
+        a = fn.args.add(); a.required = True
+        if int_arg:
+            a.name = "setpoint"; a.type = p.VALUE_TYPE_INT64; a.max_int64 = -5
+        else:
+            a.name = "x"; a.type = p.VALUE_TYPE_DOUBLE; a.min_double = 0.0; a.max_double = 10.0
+    elif kind == "read_signals":
+        nreads += 1
+        hinted = req.read_signals.HasField("min_timestamp")
+        if mode == "hint_unavailable" and hinted:
+            status("CODE_UNAVAILABLE", "freshness not met")        # the hint alone fails the read
+        elif mode == "hint_deadline_exceeded" and hinted:
+            status("CODE_DEADLINE_EXCEEDED", "freshness not met")
+        elif mode == "unavailable_once_on_hint" and hinted and "seen" not in globals():
+            seen = True; status("CODE_UNAVAILABLE", "blip")
+        elif mode == "alternate" and nreads % 2 == 0:
+            status("CODE_UNAVAILABLE", "every second read fails")   # hinted or not
+        elif mode == "backend_goes_down" and nreads > 1:
+            status("CODE_UNAVAILABLE", "backend down")               # hinted or not
+        else:
+            resp.read_signals.device_id = req.read_signals.device_id
+            sv = resp.read_signals.values.add(); sv.signal_id = "s1"; sv.value.type = p.VALUE_TYPE_DOUBLE
+            sv.timestamp.seconds = int(time.time()); sv.quality = p.SignalValue.QUALITY_STALE if hinted else p.SignalValue.QUALITY_OK
+    elif kind == "call":
+        c = req.call
+        now = time.monotonic()
+        if c.function_id == 2 and first == "long_lax":
+            pass
+        elif c.function_id == 2 and (first == "refuses" or started):
+            status("CODE_FAILED_PRECONDITION", "already started" if started else "not now")
+        elif c.function_id == 2 and first == "cold" and not warm:
+            warm = True; status("CODE_UNAVAILABLE", "waking up")
+        elif mode == "backend_unavailable":
+            status("CODE_UNAVAILABLE", "backend not ready")
+        elif interval_ms and last_call is not None and (now - last_call) * 1000 < interval_ms:
+            status("CODE_FAILED_PRECONDITION", "min_interval not elapsed")
+        else:
+            last_call = now
+            if c.HasField("deadline") and not (0 <= c.deadline.nanos < 1000000000):
+                if mode == "deadline_wrong_code":
+                    status("CODE_INTERNAL", "bad deadline")
+                elif mode != "malformed_deadline_ignored":
+                    status("CODE_INVALID_ARGUMENT", "malformed deadline")
+            elif c.HasField("deadline") and c.deadline.seconds < time.time():
+                if mode == "deadline_wrong_code":
+                    status("CODE_INTERNAL", "bad deadline")
+                elif mode != "expired_deadline_ignored":
+                    status("CODE_DEADLINE_EXCEEDED", "deadline expired")
+            elif c.function_id == 2 and first == "start":
+                started = True
+            elif int_arg:
+                if c.args["setpoint"].int64_value > -5 and mode != "int_max_unenforced":
+                    status("CODE_OUT_OF_RANGE", "setpoint above max")
+            else:
+                v = c.args["x"].double_value
+                if not math.isfinite(v):
+                    if mode != "non_finite_accepted":
+                        status("CODE_INVALID_ARGUMENT", "non-finite")
+                elif (v < 0 or v > 10) and mode != "bounds_unenforced":
+                    status("CODE_OUT_OF_RANGE", "x out of range")
+    else:
+        status("CODE_UNIMPLEMENTED")
+    data = resp.SerializeToString()
+    out.write(struct.pack("<I", len(data)) + data); out.flush()
+'''
+
+
+@pytest.fixture(scope="session")
+def dev_provider(tmp_path_factory) -> str:
+    path = tmp_path_factory.mktemp("dev") / "dev_provider.py"
+    path.write_text(f"#!{sys.executable}\n{_DEV_SRC}")
+    path.chmod(path.stat().st_mode | stat.S_IEXEC | stat.S_IRWXU)
+    return str(path)
+
+
+_DEADLINE_TESTS = ("test_l2_expired_deadline_exceeded", "test_l2_malformed_deadline_is_invalid_argument")
+
+
+@pytest.mark.parametrize("test_name", _DEADLINE_TESTS)
+def test_selftest_l2_deadline_conformant_provider_passes(dev_provider, tmp_path, test_name) -> None:
+    assert _harness_outcome(dev_provider, tmp_path, "good", test_name, level=2) == "passed"
+
+
+@pytest.mark.parametrize(
+    "test_name,bad_mode",
+    [
+        ("test_l2_expired_deadline_exceeded", "expired_deadline_ignored"),
+        ("test_l2_malformed_deadline_is_invalid_argument", "malformed_deadline_ignored"),
+        ("test_l2_expired_deadline_exceeded", "deadline_wrong_code"),
+        ("test_l2_malformed_deadline_is_invalid_argument", "deadline_wrong_code"),
+    ],
+)
+def test_selftest_l2_deadline_violation_still_fails(dev_provider, tmp_path, test_name, bad_mode) -> None:
+    # The OK baseline must not make the deadline tests lax: a provider that
+    # accepts the call and ignores the bad deadline is a real violation, and so
+    # is one that refuses it with another error code.
+    assert _harness_outcome(dev_provider, tmp_path, bad_mode, test_name, level=2) == "failed"
+
+
+@pytest.mark.parametrize("test_name", _DEADLINE_TESTS)
+def test_selftest_l2_deadline_skips_when_backend_unavailable(dev_provider, tmp_path, test_name) -> None:
+    # ADPP-CONFORMANCE.md: on a provider whose backend answers UNAVAILABLE the
+    # deadline tests skip, as the bounds tests do. They may not report a deadline
+    # mismatch for a call that fails with no deadline set at all.
+    assert _harness_outcome(dev_provider, tmp_path, "backend_unavailable", test_name, level=2) == "skipped"
+
+
+@pytest.mark.parametrize("test_name", _DEADLINE_TESTS)
+@pytest.mark.parametrize("bad_mode", ["hello_fails", "wait_ready_unavailable"])
+def test_selftest_l2_deadline_failed_handshake_fails(dev_provider, tmp_path, test_name, bad_mode) -> None:
+    # A Hello or WaitReady that is not OK is a handshake failure. It is not a skip
+    # ("does not advertise supports_deadlines": a failed Hello carries no metadata)
+    # and not a pass (the call after a failed WaitReady works in this fake).
+    assert _harness_outcome(dev_provider, tmp_path, bad_mode, test_name, level=2) == "failed"
+
+
+@pytest.mark.parametrize("test_name", _DEADLINE_TESTS)
+def test_selftest_l2_deadline_skips_without_supports_deadlines(dev_provider, tmp_path, test_name) -> None:
+    assert _harness_outcome(dev_provider, tmp_path, "no_deadlines", test_name, level=2) == "skipped"
+
+
+# --- L2 argument synthesis, and the bounds tests that depend on it ---
+
+
+def _argspec(protocol, vtype, **bounds):
+    a = protocol.ArgSpec(name="a", type=vtype, required=True)
+    for k, v in bounds.items():
+        setattr(a, k, v)
+    return a
+
+
+@pytest.mark.parametrize(
+    "bounds",
+    [
+        {},
+        {"min_int64": -5}, {"min_int64": 5}, {"min_int64": _INT64_MIN}, {"min_int64": _INT64_MAX},
+        {"max_int64": -5}, {"max_int64": 0}, {"max_int64": 7}, {"max_int64": _INT64_MIN}, {"max_int64": _INT64_MAX},
+        {"min_int64": -9, "max_int64": -3}, {"min_int64": 3, "max_int64": 9}, {"min_int64": -3, "max_int64": 3},
+        {"min_int64": -4, "max_int64": -4}, {"min_int64": _INT64_MIN, "max_int64": _INT64_MAX},
+    ],
+)
+def test_selftest_synth_value_int64_in_bounds(protocol, bounds) -> None:
+    v = _synth_value(protocol, _argspec(protocol, protocol.VALUE_TYPE_INT64, **bounds))
+    assert bounds.get("min_int64", _INT64_MIN) <= v.int64_value <= bounds.get("max_int64", _INT64_MAX), (bounds, v.int64_value)
+
+
+@pytest.mark.parametrize(
+    "bounds",
+    [
+        {},
+        {"min_uint64": 5}, {"min_uint64": _UINT64_MAX},
+        {"max_uint64": 0}, {"max_uint64": 7}, {"max_uint64": _UINT64_MAX},
+        {"min_uint64": 3, "max_uint64": 9}, {"min_uint64": 4, "max_uint64": 4}, {"min_uint64": 0, "max_uint64": _UINT64_MAX},
+    ],
+)
+def test_selftest_synth_value_uint64_in_bounds(protocol, bounds) -> None:
+    v = _synth_value(protocol, _argspec(protocol, protocol.VALUE_TYPE_UINT64, **bounds))
+    assert bounds.get("min_uint64", 0) <= v.uint64_value <= bounds.get("max_uint64", _UINT64_MAX), (bounds, v.uint64_value)
+
+
+@pytest.mark.parametrize(
+    "bounds",
+    [{}, {"min_double": -2.5}, {"max_double": -2.5}, {"max_double": 6.5}, {"min_double": 1.5, "max_double": 9.5}],
+)
+def test_selftest_synth_value_double_in_bounds(protocol, bounds) -> None:
+    v = _synth_value(protocol, _argspec(protocol, protocol.VALUE_TYPE_DOUBLE, **bounds))
+    assert bounds.get("min_double", -float("inf")) <= v.double_value <= bounds.get("max_double", float("inf")), (bounds, v.double_value)
+
+
+_BOUNDS_TEST = "test_l2_numeric_bounds_enforced"
+
+
+def test_selftest_l2_bounds_exercise_int64_with_only_a_negative_max(dev_provider, tmp_path) -> None:
+    # An INT64 argument with only max_int64 = -5. The synthesized baseline was 0,
+    # which a correct provider rejects, so the function was skipped and its bound
+    # never tested: the broken provider below passed the whole test.
+    assert _harness_outcome(dev_provider, tmp_path, "int_max_only", _BOUNDS_TEST, level=2) == "passed"
+    assert _harness_outcome(dev_provider, tmp_path, "int_max_unenforced", _BOUNDS_TEST, level=2) == "failed"
+
+
+# --- freshness hint: a hint-caused CODE_UNAVAILABLE ---
+
+_HINT_TEST = "test_min_timestamp_hint_is_not_fatal"
+
+
+def test_selftest_freshness_hint_conformant_provider_passes(dev_provider, tmp_path) -> None:
+    assert _harness_outcome(dev_provider, tmp_path, "good", _HINT_TEST, level=2) == "passed"
+
+
+@pytest.mark.parametrize("bad_mode", ["hint_unavailable", "hint_deadline_exceeded"])
+def test_selftest_freshness_hint_error_fails(dev_provider, tmp_path, bad_mode) -> None:
+    # OK without the hint, an error with it. DEADLINE_EXCEEDED was always caught;
+    # UNAVAILABLE passed on the strength of the exemption for a genuine failure.
+    assert _harness_outcome(dev_provider, tmp_path, bad_mode, _HINT_TEST, level=2) == "failed"
+
+
+@pytest.mark.parametrize("mode", ["unavailable_once_on_hint", "alternate", "backend_goes_down"])
+def test_selftest_freshness_hint_transient_unavailable_passes(dev_provider, tmp_path, mode) -> None:
+    # A failure that is not the hint: a blip, a backend that fails every second
+    # read, a backend that goes down after the first read. Each is UNAVAILABLE on a
+    # hinted read after an OK baseline and must stay exempt.
+    assert _harness_outcome(dev_provider, tmp_path, mode, _HINT_TEST, level=2) == "passed"
+
+
+def _scripted_reads(protocol, codes, script):
+    """A read(hinted) callable answering each call from ``script``, a list of
+    (expected_hinted, status name); it also fails the test on an unexpected call."""
+    calls = iter(script)
+
+    def read(hinted):
+        want_hinted, name = next(calls)
+        assert hinted is want_hinted, "reads must alternate hinted first, then hint-free"
+        resp = protocol.Response()
+        resp.status.code = protocol.Status.Code.Value(name)
+        return resp
+
+    return read
+
+
+@pytest.mark.parametrize(
+    "script,rejected",
+    [
+        ([(True, "CODE_UNAVAILABLE"), (False, "CODE_OK"), (True, "CODE_UNAVAILABLE"), (False, "CODE_OK")], True),
+        ([(True, "CODE_OK")], False),  # recovered
+        ([(True, "CODE_UNAVAILABLE"), (False, "CODE_UNAVAILABLE")], False),  # down either way
+        ([(True, "CODE_UNAVAILABLE"), (False, "CODE_OK"), (True, "CODE_OK")], False),  # recovered on the second try
+        ([(True, "CODE_UNAVAILABLE"), (False, "CODE_OK"), (True, "CODE_UNAVAILABLE"), (False, "CODE_INTERNAL")], False),
+        ([(True, "CODE_DEADLINE_EXCEEDED")], True),  # a hint-caused error of another kind
+    ],
+)
+def test_selftest_unavailable_not_caused_by_hint_validator(protocol, codes, script, rejected) -> None:
+    read = _scripted_reads(protocol, codes, script)
+    if rejected:
+        with pytest.raises(ConformanceFailure):
+            assert_unavailable_not_caused_by_hint(read, codes)
+    else:
+        assert_unavailable_not_caused_by_hint(read, codes)
+
+
+# --- min_interval_ms: never call a function earlier than it declares ---
+
+_INTERVAL_TESTS = (
+    "test_l2_numeric_bounds_enforced",
+    "test_l2_non_finite_double_is_invalid_argument[nan]",
+    "test_l2_expired_deadline_exceeded",
+    "test_l2_malformed_deadline_is_invalid_argument",
+)
+
+
+@pytest.mark.parametrize("test_name", _INTERVAL_TESTS)
+def test_selftest_l2_interval_within_cap_is_waited_out(dev_provider, tmp_path, test_name) -> None:
+    # A provider that enforces a 300 ms interval: every call must have waited the
+    # whole interval, or it is refused for rate and the test would not pass.
+    out = _harness_outcome(dev_provider, tmp_path, "good", test_name, level=2, env={"MINI_INTERVAL_MS": "300"})
+    assert out == "passed"
+
+
+@pytest.mark.parametrize("test_name", _INTERVAL_TESTS)
+@pytest.mark.parametrize("interval_ms", ["2500", "5000"])
+def test_selftest_l2_interval_above_cap_skips_not_fails(dev_provider, tmp_path, test_name, interval_ms) -> None:
+    # An interval above the 2 s wait cap, enforced by a correct provider: the
+    # function is skipped, not called early and failed as a bounds/deadline failure.
+    out = _harness_outcome(dev_provider, tmp_path, "good", test_name, level=2, env={"MINI_INTERVAL_MS": interval_ms})
+    assert out == "skipped"
+
+
+@pytest.mark.parametrize(
+    "test_name,bad_mode",
+    [
+        ("test_l2_numeric_bounds_enforced", "bounds_unenforced"),
+        ("test_l2_non_finite_double_is_invalid_argument[nan]", "non_finite_accepted"),
+    ],
+)
+def test_selftest_l2_interval_wait_does_not_hide_a_violation(dev_provider, tmp_path, test_name, bad_mode) -> None:
+    # Waiting the interval must not make the tests lax: with an enforced 300 ms
+    # interval, a provider that skips its bounds check is still rejected.
+    out = _harness_outcome(dev_provider, tmp_path, bad_mode, test_name, level=2, env={"MINI_INTERVAL_MS": "300"})
+    assert out == "failed"
+
+
+@pytest.mark.parametrize(
+    "test_name,bad_mode",
+    [
+        ("test_l2_numeric_bounds_enforced", "bounds_unenforced"),
+        ("test_l2_non_finite_double_is_invalid_argument[nan]", "non_finite_accepted"),
+        ("test_l2_expired_deadline_exceeded", "expired_deadline_ignored"),
+        ("test_l2_malformed_deadline_is_invalid_argument", "malformed_deadline_ignored"),
+    ],
+)
+def test_selftest_l2_interval_above_cap_still_catches_a_violation(dev_provider, tmp_path, test_name, bad_mode) -> None:
+    # The one call such a function gets carries the bad value, so accepting it is
+    # still caught. A skip here would let a real violation through the gate.
+    out = _harness_outcome(dev_provider, tmp_path, bad_mode, test_name, level=2, env={"MINI_INTERVAL_MS": "5000"})
+    assert out == "failed"
+
+
+@pytest.mark.parametrize("test_name", _INTERVAL_TESTS)
+def test_selftest_l2_long_interval_function_beside_a_good_one(dev_provider, tmp_path, test_name) -> None:
+    # Another function being fully checked must neither hide a violation in the
+    # long-interval one nor hide that it was only called once.
+    out = _harness_outcome(dev_provider, tmp_path, "good", test_name, level=2, env={"MINI_FIRST": "long_lax"})
+    assert out == "failed"
+    out, printed = _harness_run(dev_provider, tmp_path, "good", test_name, level=2, env={"MINI_FIRST": "long_good"})
+    assert out == "passed"
+    assert "not fully checked" in printed and "long_good (5000 ms)" in printed
+
+
+@pytest.mark.parametrize("test_name", _INTERVAL_TESTS)
+def test_selftest_l2_skip_names_the_long_interval_function(dev_provider, tmp_path, test_name) -> None:
+    out, printed = _harness_run(dev_provider, tmp_path, "good", test_name, level=2, env={"MINI_INTERVAL_MS": "2500"})
+    assert out == "skipped"
+    assert "set_x (2500 ms)" in printed
+
+
+# --- deadline tests: which function they judge, and in what order ---
+
+
+@pytest.mark.parametrize("test_name", _DEADLINE_TESTS)
+@pytest.mark.parametrize("first", ["start", "cold"])
+def test_selftest_l2_deadline_survives_a_function_whose_first_call_differs(
+    dev_provider, tmp_path, test_name, first
+) -> None:
+    # start() is OK once and then refused whatever the deadline says: calling it
+    # without a deadline first would make the harness cause the failure it reports.
+    # cold() is refused once and then right: its first answer is not about the
+    # deadline that happened to be on the call.
+    out = _harness_outcome(dev_provider, tmp_path, "good", test_name, level=2, env={"MINI_FIRST": first})
+    assert out == "passed"
+
+
+@pytest.mark.parametrize(
+    "test_name,bad_mode",
+    [
+        ("test_l2_expired_deadline_exceeded", "expired_deadline_ignored"),
+        ("test_l2_malformed_deadline_is_invalid_argument", "malformed_deadline_ignored"),
+    ],
+)
+def test_selftest_l2_deadline_goes_past_a_function_that_always_refuses(
+    dev_provider, tmp_path, test_name, bad_mode
+) -> None:
+    # A function that refuses with or without a deadline proves nothing, so the
+    # next one is judged: passing when it is right, failing when it is not.
+    env = {"MINI_FIRST": "refuses"}
+    assert _harness_outcome(dev_provider, tmp_path, "good", test_name, level=2, env=env) == "passed"
+    assert _harness_outcome(dev_provider, tmp_path, bad_mode, test_name, level=2, env=env) == "failed"

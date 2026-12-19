@@ -164,9 +164,24 @@ with a provider-specific fixture; the suite does not claim these:
 - a deadline expiring *during* synchronous execution (needs a deterministic slow
   function), and proving a rejected call produced *no side effects*;
 - on a provider whose mock backend returns `UNAVAILABLE`, the bounds / non-finite
-  tests skip — they need an `OK` call to isolate argument validation. The
-  expired- and malformed-deadline tests make no baseline call, so they fail on
-  such a provider if it returns `UNAVAILABLE` before checking the deadline.
+  / deadline tests skip — they need an `OK` call to isolate argument validation
+  or the deadline (for the deadline tests, the same call with no deadline). A
+  Hello or WaitReady that is not `OK` is a handshake failure, not a skip.
+- a function whose `FunctionPolicy.min_interval_ms` is above 2 s. The tests wait
+  out a function's declared interval between calls to it, never less, but cap the
+  wait at 2 s to keep CI bounded. Such a function gets one call per test, with the
+  bad value or the bad deadline. Accepting it (`OK`) fails the test. Any other
+  answer proves nothing without a second call, so a wrong error code, a refused
+  value at the bound itself, or a second bound goes unchecked. The report names
+  each function it treated this way: in the skip message when the whole test
+  skips, in a warning when it passes on other functions.
+- every function: the non-finite and deadline tests stop at the first function
+  that proves something, so functions listed after it are not called. The bounds
+  test goes through them all.
+- the freshness-hint check needs an error on every one of three hinted reads while
+  the hint-free reads between them succeed. A provider that serves cached values
+  but answers a hinted read only from the bus fails it whenever the bus is down:
+  under §7.3 the cached value is the best available one.
 
 ## Provider-side concerns (#25)
 
