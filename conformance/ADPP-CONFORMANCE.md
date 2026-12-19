@@ -164,9 +164,9 @@ with a provider-specific fixture; the suite does not claim these:
 - a deadline expiring *during* synchronous execution (needs a deterministic slow
   function), and proving a rejected call produced *no side effects*;
 - on a provider whose mock backend returns `UNAVAILABLE`, the bounds / non-finite
-  tests skip — they need an `OK` call to isolate argument validation. The
-  expired- and malformed-deadline tests make no baseline call, so they fail on
-  such a provider if it returns `UNAVAILABLE` before checking the deadline.
+  / deadline tests skip — they need an `OK` call to isolate argument validation
+  or the deadline (for the deadline tests, the same call with no deadline). A
+  Hello or WaitReady that is not `OK` is a handshake failure, not a skip.
 
 ## Provider-side concerns (#25)
 

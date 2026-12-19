@@ -4,6 +4,17 @@ All notable changes to the Anolis Device Provider Protocol (ADPP) are documented
 
 ## [Unreleased]
 
+### Fixed
+
+- **L2 deadline tests take a checked handshake and an `OK` baseline.**
+  `test_l2_expired_deadline_exceeded` and
+  `test_l2_malformed_deadline_is_invalid_argument` ignored the Hello and WaitReady
+  statuses and called with a bad deadline without first showing the same call
+  succeeds, so an unready provider failed as a deadline mismatch, and a failed
+  Hello skipped as "does not advertise supports_deadlines". A Hello or WaitReady
+  that is not `OK` now fails as a handshake failure; a function whose call is not
+  `OK` without a deadline is passed over, and the test skips when none is left. (#82)
+
 ## [v1.10.0] — 2026-11-03
 
 ### Changed

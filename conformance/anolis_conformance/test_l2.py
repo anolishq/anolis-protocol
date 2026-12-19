@@ -19,7 +19,7 @@ import time
 
 import pytest
 
-from .checks import assert_signalvalues_l2
+from .checks import assert_signalvalues_l2, assert_status_present
 from .client import AdppClient
 
 pytestmark = pytest.mark.conformance_level(2)
@@ -263,28 +263,61 @@ def test_l2_deadline_metadata_well_formed(client: AdppClient) -> None:
         )
 
 
-def _ready_for_calls(client: AdppClient):
-    """Hello (+WaitReady) and return (metadata, device_id, [FunctionSpec])."""
-    meta = dict(client.hello().hello.metadata)
+def _ready_for_calls(client: AdppClient, codes, status_text):
+    """Hello (+WaitReady, when advertised) and return the Hello metadata.
+
+    A handshake that is not CODE_OK is a handshake failure, reported as one: the
+    deadline tests must not blame deadline handling for a provider that never
+    became ready, nor skip as "does not advertise supports_deadlines" because a
+    failed Hello carried no metadata. WaitReady is asserted only for a provider
+    that takes part in deadlines, so a provider that does not is unaffected.
+    """
+    resp = client.hello()
+    assert_status_present(resp)
+    assert resp.status.code == codes.OK, f"hello failed: {status_text(resp)}"
+    meta = dict(resp.hello.metadata)
+    if meta.get("supports_deadlines") != "true":
+        return meta
     if meta.get("supports_wait_ready") == "true":
-        client.wait_ready()
-    dev, fns = _first_device_with_functions(client)
-    return meta, dev, fns
+        wr = client.wait_ready()
+        assert wr.status.code == codes.OK, f"wait_ready failed: {status_text(wr)}"
+    return meta
+
+
+def _deadline_target(client: AdppClient, codes, protocol):
+    """The first function a deadline test can isolate, as (device_id, FunctionSpec, args).
+
+    Mirrors the bounds tests: the deadline result is only attributable to the
+    deadline when the same call, with the same arguments and no deadline, is
+    accepted (CODE_OK). A function that cannot be baselined (backend UNAVAILABLE,
+    arguments not synthesizable) is passed over. Returns None when no function can
+    be isolated. The function's declared min_interval_ms is waited out after the
+    baseline call, before the caller's next call to it.
+    """
+    for dev, caps in _devices_with_caps(client):
+        for fn in caps.functions:
+            args = _synth_required_args(protocol, fn)
+            if args is None:
+                continue
+            if client.call(dev, function_id=fn.function_id, args=args).status.code != codes.OK:
+                continue
+            _wait(fn.policy.min_interval_ms / 1000.0)
+            return dev, fn, args
+    return None
 
 
 def test_l2_expired_deadline_exceeded(
     client: AdppClient, codes, status_text, protocol
 ) -> None:
-    meta, dev, fns = _ready_for_calls(client)
+    meta = _ready_for_calls(client, codes, status_text)
     if meta.get("supports_deadlines") != "true":
         pytest.skip("provider does not advertise supports_deadlines")
-    if not fns:
-        pytest.skip("no functions to call")
-    base = _synth_required_args(protocol, fns[0])
-    if base is None:
-        pytest.skip("cannot synthesize valid arguments")
+    target = _deadline_target(client, codes, protocol)
+    if target is None:
+        pytest.skip("no function accepts a deadline-free call, so the deadline cannot be isolated")
+    dev, fn, base = target
     past = (int(time.time()) - 3600, 0)  # an hour ago — already expired
-    resp = client.call(dev, function_id=fns[0].function_id, args=base, deadline=past)
+    resp = client.call(dev, function_id=fn.function_id, args=base, deadline=past)
     assert resp.status.code == codes.DEADLINE_EXCEEDED, (
         f"an already-expired deadline must yield CODE_DEADLINE_EXCEEDED; got {status_text(resp)}"
     )
@@ -293,16 +326,15 @@ def test_l2_expired_deadline_exceeded(
 def test_l2_malformed_deadline_is_invalid_argument(
     client: AdppClient, codes, status_text, protocol
 ) -> None:
-    meta, dev, fns = _ready_for_calls(client)
+    meta = _ready_for_calls(client, codes, status_text)
     if meta.get("supports_deadlines") != "true":
         pytest.skip("provider does not advertise supports_deadlines")
-    if not fns:
-        pytest.skip("no functions to call")
-    base = _synth_required_args(protocol, fns[0])
-    if base is None:
-        pytest.skip("cannot synthesize valid arguments")
+    target = _deadline_target(client, codes, protocol)
+    if target is None:
+        pytest.skip("no function accepts a deadline-free call, so the deadline cannot be isolated")
+    dev, fn, base = target
     malformed = (int(time.time()), 2_000_000_000)  # nanos out of [0, 1e9)
-    resp = client.call(dev, function_id=fns[0].function_id, args=base, deadline=malformed)
+    resp = client.call(dev, function_id=fn.function_id, args=base, deadline=malformed)
     assert resp.status.code == codes.INVALID_ARGUMENT, (
         f"a malformed deadline (nanos out of range) must yield CODE_INVALID_ARGUMENT; "
         f"got {status_text(resp)}"

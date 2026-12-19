@@ -592,18 +592,24 @@ def mini_provider(tmp_path_factory) -> str:
     return str(path)
 
 
-def _harness_outcome(mini_provider: str, tmp_path, mode: str, test_name: str) -> str:
+def _harness_outcome(
+    mini_provider: str, tmp_path, mode: str, test_name: str, *, level: int = 1, env: dict | None = None
+) -> str:
     """Run one provider-mode test through the console-script entry point and
-    return its outcome: passed, failed, skipped or error (from the JUnit report)."""
+    return its outcome: passed, failed, skipped or error (from the JUnit report).
+    ``level`` is the conformance_level the provider's manifest declares; ``env``
+    adds variables to the provider's environment."""
     import subprocess
     import xml.etree.ElementTree as ET
 
     cfg = tmp_path / "mini.yaml"
     cfg.write_text("{}\n")
     profile = tmp_path / "mini.toml"
-    profile.write_text('provider_name = "mini"\nhas_mock_devices = false\nconformance_level = 1\n')
-    report = tmp_path / f"{mode}-{test_name}.xml"
-    env = {**os.environ, "MINI_MODE": mode}
+    profile.write_text(
+        f'provider_name = "mini"\nhas_mock_devices = false\nconformance_level = {level}\n'
+    )
+    report = tmp_path / f"{mode}-{test_name}-{level}.xml"
+    env = {**os.environ, "MINI_MODE": mode, **(env or {})}
     proc = subprocess.run(
         [
             sys.executable, "-c",
@@ -640,3 +646,129 @@ def test_selftest_e2e_gating(mini_provider, tmp_path, test_name, bad_mode) -> No
     assert good == "passed", f"{test_name} must pass a conformant provider at L1; got {good}"
     bad = _harness_outcome(mini_provider, tmp_path, bad_mode, test_name)
     assert bad == "failed", f"{test_name} must FAIL a provider in mode {bad_mode} at L1; got {bad}"
+
+
+# --- L2 / device-bearing scripted provider ---
+#
+# A conformant L2 provider with one device, one signal and one function
+# `set_x(x: double in [0, 10], required)`, that advertises supports_deadlines.
+# MINI_MODE selects one misbehavior (or a backend condition); MINI_INTERVAL_MS
+# gives the function a min_interval_ms that the provider ENFORCES, answering a
+# call made inside the interval with FAILED_PRECONDITION (§6.3 permits it).
+
+_DEV_SRC = r'''import math, os, struct, sys, time
+import protocol_pb2 as p
+mode = os.environ.get("MINI_MODE", "good")
+interval_ms = int(os.environ.get("MINI_INTERVAL_MS", "0"))
+def read_exact(n):
+    b = b""
+    while len(b) < n:
+        c = sys.stdin.buffer.read(n - len(b))
+        if not c:
+            sys.exit(0)
+        b += c
+    return b
+out = sys.stdout.buffer
+last_call = None
+while True:
+    req = p.Request(); req.ParseFromString(read_exact(struct.unpack("<I", read_exact(4))[0]))
+    resp = p.Response(); resp.request_id = req.request_id
+    def status(name, message=""):
+        resp.status.code = p.Status.Code.Value(name); resp.status.message = message
+    status("CODE_OK")
+    kind = req.WhichOneof("payload")
+    if kind == "hello":
+        if mode == "hello_fails":
+            status("CODE_UNAVAILABLE", "starting")
+        else:
+            resp.hello.protocol_version = "v1"; resp.hello.provider_name = "mini"
+            md = resp.hello.metadata
+            md["transport"] = "stdio+uint32_le"; md["max_frame_bytes"] = "1048576"
+            md["supports_wait_ready"] = "true" if mode == "wait_ready_unavailable" else "false"
+            md["supports_deadlines"] = "false" if mode == "no_deadlines" else "true"
+            md["conformance_level"] = "2"
+    elif kind == "wait_ready":
+        if mode == "wait_ready_unavailable":
+            status("CODE_UNAVAILABLE", "backend not ready")
+        else:
+            resp.wait_ready.SetInParent()
+    elif kind == "list_devices":
+        d = resp.list_devices.devices.add(); d.device_id = "dev0"; d.provider_name = "mini"
+    elif kind == "describe_device":
+        caps = resp.describe_device.capabilities
+        sig = caps.signals.add(); sig.signal_id = "s1"
+        fn = caps.functions.add(); fn.function_id = 1; fn.name = "set_x"
+        fn.policy.min_interval_ms = interval_ms
+        a = fn.args.add(); a.name = "x"; a.type = p.VALUE_TYPE_DOUBLE; a.required = True
+        a.min_double = 0.0; a.max_double = 10.0
+    elif kind == "call":
+        c = req.call
+        now = time.monotonic()
+        if mode == "backend_unavailable":
+            status("CODE_UNAVAILABLE", "backend not ready")
+        elif interval_ms and last_call is not None and (now - last_call) * 1000 < interval_ms:
+            status("CODE_FAILED_PRECONDITION", "min_interval not elapsed")
+        else:
+            last_call = now
+            if c.HasField("deadline") and not (0 <= c.deadline.nanos < 1000000000):
+                if mode != "malformed_deadline_ignored":
+                    status("CODE_INVALID_ARGUMENT", "malformed deadline")
+            elif c.HasField("deadline") and c.deadline.seconds < time.time():
+                if mode != "expired_deadline_ignored":
+                    status("CODE_DEADLINE_EXCEEDED", "deadline expired")
+    else:
+        status("CODE_UNIMPLEMENTED")
+    data = resp.SerializeToString()
+    out.write(struct.pack("<I", len(data)) + data); out.flush()
+'''
+
+
+@pytest.fixture(scope="session")
+def dev_provider(tmp_path_factory) -> str:
+    path = tmp_path_factory.mktemp("dev") / "dev_provider.py"
+    path.write_text(f"#!{sys.executable}\n{_DEV_SRC}")
+    path.chmod(path.stat().st_mode | stat.S_IEXEC | stat.S_IRWXU)
+    return str(path)
+
+
+_DEADLINE_TESTS = ("test_l2_expired_deadline_exceeded", "test_l2_malformed_deadline_is_invalid_argument")
+
+
+@pytest.mark.parametrize("test_name", _DEADLINE_TESTS)
+def test_selftest_l2_deadline_conformant_provider_passes(dev_provider, tmp_path, test_name) -> None:
+    assert _harness_outcome(dev_provider, tmp_path, "good", test_name, level=2) == "passed"
+
+
+@pytest.mark.parametrize(
+    "test_name,bad_mode",
+    [
+        ("test_l2_expired_deadline_exceeded", "expired_deadline_ignored"),
+        ("test_l2_malformed_deadline_is_invalid_argument", "malformed_deadline_ignored"),
+    ],
+)
+def test_selftest_l2_deadline_violation_still_fails(dev_provider, tmp_path, test_name, bad_mode) -> None:
+    # The OK baseline must not make the deadline tests lax: a provider that
+    # accepts the call and ignores the bad deadline is a real violation.
+    assert _harness_outcome(dev_provider, tmp_path, bad_mode, test_name, level=2) == "failed"
+
+
+@pytest.mark.parametrize("test_name", _DEADLINE_TESTS)
+def test_selftest_l2_deadline_skips_when_backend_unavailable(dev_provider, tmp_path, test_name) -> None:
+    # ADPP-CONFORMANCE.md: on a provider whose backend answers UNAVAILABLE the
+    # deadline tests skip, as the bounds tests do. They may not report a deadline
+    # mismatch for a call that fails with no deadline set at all.
+    assert _harness_outcome(dev_provider, tmp_path, "backend_unavailable", test_name, level=2) == "skipped"
+
+
+@pytest.mark.parametrize("test_name", _DEADLINE_TESTS)
+@pytest.mark.parametrize("bad_mode", ["hello_fails", "wait_ready_unavailable"])
+def test_selftest_l2_deadline_failed_handshake_fails(dev_provider, tmp_path, test_name, bad_mode) -> None:
+    # A Hello or WaitReady that is not OK is a handshake failure. It is not a skip
+    # ("does not advertise supports_deadlines": a failed Hello carries no metadata)
+    # and not a pass (the call after a failed WaitReady works in this fake).
+    assert _harness_outcome(dev_provider, tmp_path, bad_mode, test_name, level=2) == "failed"
+
+
+@pytest.mark.parametrize("test_name", _DEADLINE_TESTS)
+def test_selftest_l2_deadline_skips_without_supports_deadlines(dev_provider, tmp_path, test_name) -> None:
+    assert _harness_outcome(dev_provider, tmp_path, "no_deadlines", test_name, level=2) == "skipped"
