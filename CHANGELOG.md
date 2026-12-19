@@ -4,6 +4,12 @@ All notable changes to the Anolis Device Provider Protocol (ADPP) are documented
 
 ## [Unreleased]
 
+### Added
+
+- **Executable profile §2 lists `provider_version`** as a recommended key of the
+  `--config-schema` envelope. The workbench requires it to import a schema, and the
+  profile did not mention it. Not gated by the harness. (#119)
+
 ### Fixed
 
 - **L2 deadline tests take a checked handshake and compare with an `OK` call.**
