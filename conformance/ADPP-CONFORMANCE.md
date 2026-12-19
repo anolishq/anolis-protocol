@@ -167,6 +167,10 @@ with a provider-specific fixture; the suite does not claim these:
   / deadline tests skip — they need an `OK` call to isolate argument validation
   or the deadline (for the deadline tests, the same call with no deadline). A
   Hello or WaitReady that is not `OK` is a handshake failure, not a skip.
+- a function whose `FunctionPolicy.min_interval_ms` is above 2 s. The tests wait
+  out a function's declared interval between calls to it, never less, but cap the
+  wait at 2 s to keep CI bounded, so the bounds / non-finite / deadline tests skip
+  such a function with the reason in the skip message.
 
 ## Provider-side concerns (#25)
 

@@ -26,6 +26,12 @@ All notable changes to the Anolis Device Provider Protocol (ADPP) are documented
   It now repeats the pair, hinted read first. It fails only if the hinted read is
   `CODE_UNAVAILABLE` and the hint-free read is `OK` on every round. A failure
   that recovers, or that hits the hint-free read too, stays exempt. (#82)
+- **L2 bounds, non-finite and deadline tests never call a function earlier than
+  its `min_interval_ms`.** The wait between calls was capped at 2 s, so a provider
+  that enforces an interval above 2 s refused the next call for rate, and the test
+  reported that as a bounds, non-finite or deadline failure. A function whose
+  interval is above the cap is now skipped, with the reason in the skip message;
+  the cap is unchanged. (#82)
 
 ## [v1.10.0] — 2026-11-03
 

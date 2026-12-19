@@ -129,9 +129,31 @@ def _synth_required_args(protocol, fn):
     return out
 
 
+# Longest a test waits out a function's min_interval_ms between two calls to it.
+# A function declaring a longer interval is skipped, never called early: a
+# provider may enforce the interval (§6.3), and an early call is then refused
+# for rate, which is not the bounds or deadline behaviour under test.
+_MAX_INTERVAL_WAIT_S = 2.0
+
+
+def _interval_too_long(fn) -> bool:
+    return fn.policy.min_interval_ms / 1000.0 > _MAX_INTERVAL_WAIT_S
+
+
+def _too_long_note(skipped: list[str]) -> str:
+    """Why functions were passed over, for a skip message ('' when none were)."""
+    if not skipped:
+        return ""
+    return (
+        f"; {', '.join(skipped)} skipped: min_interval_ms above the "
+        f"{_MAX_INTERVAL_WAIT_S:g} s wait cap, so a second call would arrive early"
+    )
+
+
 def _wait(seconds: float) -> None:
+    """Sleep the whole interval; callers have checked it is within the cap."""
     if seconds > 0:
-        time.sleep(min(seconds, 2.0))  # cap to keep CI bounded
+        time.sleep(seconds)
 
 
 # ---- §3.2 pre-Hello (every non-Hello request kind) ---------------------
@@ -183,10 +205,14 @@ def test_l2_numeric_bounds_enforced(
 ) -> None:
     numeric = _numeric_types(protocol)
     exercised = 0
+    too_long: list[str] = []
     for dev, caps in _devices_with_caps(ready_client):
         for fn in caps.functions:
             base = _synth_required_args(protocol, fn)
             if base is None:
+                continue
+            if _interval_too_long(fn):
+                too_long.append(f"{fn.name} ({fn.policy.min_interval_ms} ms)")
                 continue
             # Sanity: with all required args valid the call must be accepted (OK,
             # not UNAVAILABLE) so a later out-of-bounds result isolates the bound.
@@ -222,13 +248,14 @@ def test_l2_numeric_bounds_enforced(
                     )
                     exercised += 1
     if exercised == 0:
-        pytest.skip("no isolatable bounded numeric argument to exercise")
+        pytest.skip("no isolatable bounded numeric argument to exercise" + _too_long_note(too_long))
 
 
 @pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")], ids=["nan", "inf", "-inf"])
 def test_l2_non_finite_double_is_invalid_argument(
     ready_client: AdppClient, codes, status_text, protocol, bad
 ) -> None:
+    too_long: list[str] = []
     for dev, caps in _devices_with_caps(ready_client):
         for fn in caps.functions:
             arg = next(
@@ -245,6 +272,9 @@ def test_l2_non_finite_double_is_invalid_argument(
             base = _synth_required_args(protocol, fn)
             if base is None:
                 continue
+            if _interval_too_long(fn):
+                too_long.append(f"{fn.name} ({fn.policy.min_interval_ms} ms)")
+                continue
             if ready_client.call(dev, function_id=fn.function_id, args=base).status.code != codes.OK:
                 continue
             _wait(fn.policy.min_interval_ms / 1000.0)
@@ -256,7 +286,7 @@ def test_l2_non_finite_double_is_invalid_argument(
                 f"got {status_text(resp)}"
             )
             return
-    pytest.skip("no isolatable bounded-double function to exercise")
+    pytest.skip("no isolatable bounded-double function to exercise" + _too_long_note(too_long))
 
 
 # ---- §8.4 deadlines ----------------------------------------------------
@@ -290,25 +320,31 @@ def _ready_for_calls(client: AdppClient, codes, status_text):
 
 
 def _deadline_target(client: AdppClient, codes, protocol):
-    """The first function a deadline test can isolate, as (device_id, FunctionSpec, args).
+    """The first function a deadline test can isolate, as ((device_id, FunctionSpec, args),
+    names of functions passed over for a too-long min_interval_ms).
 
     Mirrors the bounds tests: the deadline result is only attributable to the
     deadline when the same call, with the same arguments and no deadline, is
     accepted (CODE_OK). A function that cannot be baselined (backend UNAVAILABLE,
-    arguments not synthesizable) is passed over. Returns None when no function can
-    be isolated. The function's declared min_interval_ms is waited out after the
-    baseline call, before the caller's next call to it.
+    arguments not synthesizable, a min_interval_ms past the wait cap) is passed
+    over. The target is None when no function can be isolated. The function's
+    declared min_interval_ms is waited out after the baseline call, before the
+    caller's next call to it.
     """
+    too_long: list[str] = []
     for dev, caps in _devices_with_caps(client):
         for fn in caps.functions:
             args = _synth_required_args(protocol, fn)
             if args is None:
                 continue
+            if _interval_too_long(fn):
+                too_long.append(f"{fn.name} ({fn.policy.min_interval_ms} ms)")
+                continue
             if client.call(dev, function_id=fn.function_id, args=args).status.code != codes.OK:
                 continue
             _wait(fn.policy.min_interval_ms / 1000.0)
-            return dev, fn, args
-    return None
+            return (dev, fn, args), too_long
+    return None, too_long
 
 
 def test_l2_expired_deadline_exceeded(
@@ -317,9 +353,12 @@ def test_l2_expired_deadline_exceeded(
     meta = _ready_for_calls(client, codes, status_text)
     if meta.get("supports_deadlines") != "true":
         pytest.skip("provider does not advertise supports_deadlines")
-    target = _deadline_target(client, codes, protocol)
+    target, too_long = _deadline_target(client, codes, protocol)
     if target is None:
-        pytest.skip("no function accepts a deadline-free call, so the deadline cannot be isolated")
+        pytest.skip(
+            "no function returns OK without a deadline, so the deadline cannot be isolated"
+            + _too_long_note(too_long)
+        )
     dev, fn, base = target
     past = (int(time.time()) - 3600, 0)  # an hour ago — already expired
     resp = client.call(dev, function_id=fn.function_id, args=base, deadline=past)
@@ -334,9 +373,12 @@ def test_l2_malformed_deadline_is_invalid_argument(
     meta = _ready_for_calls(client, codes, status_text)
     if meta.get("supports_deadlines") != "true":
         pytest.skip("provider does not advertise supports_deadlines")
-    target = _deadline_target(client, codes, protocol)
+    target, too_long = _deadline_target(client, codes, protocol)
     if target is None:
-        pytest.skip("no function accepts a deadline-free call, so the deadline cannot be isolated")
+        pytest.skip(
+            "no function returns OK without a deadline, so the deadline cannot be isolated"
+            + _too_long_note(too_long)
+        )
     dev, fn, base = target
     malformed = (int(time.time()), 2_000_000_000)  # nanos out of [0, 1e9)
     resp = client.call(dev, function_id=fn.function_id, args=base, deadline=malformed)

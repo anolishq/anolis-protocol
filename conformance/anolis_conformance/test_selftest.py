@@ -925,3 +925,44 @@ def test_selftest_unavailable_not_caused_by_hint_validator(protocol, codes, scri
             assert_unavailable_not_caused_by_hint(read, codes)
     else:
         assert_unavailable_not_caused_by_hint(read, codes)
+
+
+# --- min_interval_ms: never call a function earlier than it declares ---
+
+_INTERVAL_TESTS = (
+    "test_l2_numeric_bounds_enforced",
+    "test_l2_non_finite_double_is_invalid_argument[nan]",
+    "test_l2_expired_deadline_exceeded",
+    "test_l2_malformed_deadline_is_invalid_argument",
+)
+
+
+@pytest.mark.parametrize("test_name", _INTERVAL_TESTS)
+def test_selftest_l2_interval_within_cap_is_waited_out(dev_provider, tmp_path, test_name) -> None:
+    # A provider that enforces a 300 ms interval: every call must have waited the
+    # whole interval, or it is refused for rate and the test would not pass.
+    out = _harness_outcome(dev_provider, tmp_path, "good", test_name, level=2, env={"MINI_INTERVAL_MS": "300"})
+    assert out == "passed"
+
+
+@pytest.mark.parametrize("test_name", _INTERVAL_TESTS)
+@pytest.mark.parametrize("interval_ms", ["2500", "5000"])
+def test_selftest_l2_interval_above_cap_skips_not_fails(dev_provider, tmp_path, test_name, interval_ms) -> None:
+    # An interval above the 2 s wait cap, enforced by a correct provider: the
+    # function is skipped, not called early and failed as a bounds/deadline failure.
+    out = _harness_outcome(dev_provider, tmp_path, "good", test_name, level=2, env={"MINI_INTERVAL_MS": interval_ms})
+    assert out == "skipped"
+
+
+@pytest.mark.parametrize(
+    "test_name,bad_mode",
+    [
+        ("test_l2_numeric_bounds_enforced", "bounds_unenforced"),
+        ("test_l2_non_finite_double_is_invalid_argument[nan]", "non_finite_accepted"),
+    ],
+)
+def test_selftest_l2_interval_wait_does_not_hide_a_violation(dev_provider, tmp_path, test_name, bad_mode) -> None:
+    # Waiting the interval must not make the tests lax: with an enforced 300 ms
+    # interval, a provider that skips its bounds check is still rejected.
+    out = _harness_outcome(dev_provider, tmp_path, bad_mode, test_name, level=2, env={"MINI_INTERVAL_MS": "300"})
+    assert out == "failed"
