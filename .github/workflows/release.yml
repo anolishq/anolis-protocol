@@ -97,7 +97,7 @@ jobs:
         run: python -m build --wheel --outdir dist/
 
       - name: Create GitHub release
-        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3
         with:
           name: "anolis-protocol ${{ steps.version.outputs.version }}"
           body: "Release anolis-protocol ${{ steps.version.outputs.version }} source artifacts."
@@ -121,6 +121,6 @@ jobs:
           path: metrics-out/
 
       - name: Upload metrics.json to release
-        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3
         with:
           files: metrics-out/metrics.json
