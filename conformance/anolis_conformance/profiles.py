@@ -25,7 +25,7 @@ Manifest format (TOML)::
     device = "heater0"                          # a device the config yields
     function = "set_power"                      # a function whose call changes...
     signal = "power"                            # ...this signal, and nothing else does
-    args = { power = 1.0 }                      # optional; values for the call
+    args = { power = 1.0 }                      # required; values that change the signal
 """
 
 from __future__ import annotations
@@ -161,9 +161,11 @@ def _load_deadline_probe(path: Path, raw: object) -> DeadlineProbe | None:
         if not isinstance(value, str) or not value:
             raise SystemExit(f"{where} needs a non-empty string '{key}'")
         names[key] = value
-    args = raw.get("args", {})
-    if not isinstance(args, dict) or not all(
+    # Required: synthesized values are the arguments' minimums or zeros, which
+    # usually leave the signal where it starts, and the probe then fails.
+    args = raw.get("args")
+    if not isinstance(args, dict) or not args or not all(
         isinstance(k, str) and isinstance(v, (bool, int, float, str)) for k, v in args.items()
     ):
-        raise SystemExit(f"{where} 'args' must map argument names to scalars")
+        raise SystemExit(f"{where} needs 'args', mapping argument names to scalars that change the signal")
     return DeadlineProbe(**names, args=dict(args))

@@ -295,6 +295,13 @@ def _probe_value(protocol, arg, raw):
     """`raw`, a TOML scalar from the manifest, as a Value of the arg's type."""
     v = protocol.Value()
     v.type = arg.type
+    try:
+        return _fill_probe_value(protocol, v, arg, raw)
+    except ValueError:  # protobuf refuses an out-of-range integer
+        return None
+
+
+def _fill_probe_value(protocol, v, arg, raw):
     if arg.type == protocol.VALUE_TYPE_BOOL and isinstance(raw, bool):
         v.bool_value = raw
     elif arg.type == protocol.VALUE_TYPE_INT64 and isinstance(raw, int) and not isinstance(raw, bool):
@@ -364,8 +371,8 @@ def test_l2_expired_deadline_never_invokes_the_function(
     assert ok.status.code == codes.OK, f"the probe call without a deadline failed: {status_text(ok)}"
     changed = _read_one(client, codes, status_text, probe.device, probe.signal)
     assert changed != before, (
-        f"[deadline_probe] does not observe its call: "
-        f"{probe.signal} stayed {_shown(before)} after {probe.function} ran"
+        f"[deadline_probe] does not observe its call: {probe.signal} stayed {_shown(before)} after "
+        f"{probe.function} ran; choose args that change it from that value"
     )
 
 

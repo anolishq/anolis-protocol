@@ -167,12 +167,13 @@ in its `conformance.toml` (`conformance_level`, default 1):
 **An expired deadline never invokes the function** (§8.4) is checked only for a
 provider whose manifest names a `[deadline_probe]`: a function on a mock device
 whose call changes a signal that nothing else changes, and the arguments to call
-it with (each typed by the function's spec; required arguments not given are
-synthesized). The test reads the signal, calls the function with an expired
+it with, which are required (each typed by the function's spec; other required
+arguments are synthesized). The test reads the signal, calls the function with an expired
 deadline, and requires `CODE_DEADLINE_EXCEEDED` and an unchanged signal; it then
 calls it without a deadline and requires the signal to change, so a probe that
 cannot observe its call fails rather than passing. Choose arguments that change
-the signal from its starting value. Without a probe the test skips, and a
+the signal from its starting value: synthesized values are minimums or zeros,
+which usually do not. Without a probe the test skips, and a
 provider that runs the function before answering `CODE_DEADLINE_EXCEEDED` still
 passes the status-code test.
 

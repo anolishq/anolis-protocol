@@ -435,6 +435,7 @@ def test_selftest_profile_loader_defaults(tmp_path) -> None:
         'provider_name = "x"\nconformance_level = true\n',  # bool is not a level
         'provider_name = "x"\nconformance_level = 3\n',  # above harness-supported max
         'provider_name = "x"\n[deadline_probe]\ndevice = "d"\nfunction = "f"\n',  # probe without signal
+        'provider_name = "x"\n[deadline_probe]\ndevice = "d"\nfunction = "f"\nsignal = "s"\n',  # no args
         'provider_name = "x"\n[deadline_probe]\ndevice = "d"\nfunction = "f"\nsignal = 3\n',  # non-string
         'provider_name = "x"\n[deadline_probe]\ndevice = "d"\nfunction = "f"\nsignal = "s"\nextra = 1\n',
         'provider_name = "x"\n[deadline_probe]\ndevice = "d"\nfunction = "f"\nsignal = "s"\nargs = { a = [1] }\n',
