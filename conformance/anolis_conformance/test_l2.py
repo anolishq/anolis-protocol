@@ -8,8 +8,9 @@ marked `conformance_level(2)`, so the harness collects it only when the provider
 manifest declares `conformance_level >= 2`. An L1 provider never runs these.
 
 Not covered generically (documented as manual coverage in ADPP-CONFORMANCE.md):
-a deadline expiring *during* synchronous execution, and proving no side effects —
-both need a deterministic slow/observable mock function.
+a deadline expiring *during* synchronous execution, which needs a deterministic
+slow mock function. That an expired deadline never invokes the function is
+checked only for a provider whose manifest names a `[deadline_probe]`.
 """
 
 from __future__ import annotations
@@ -287,6 +288,84 @@ def test_l2_expired_deadline_exceeded(
     resp = client.call(dev, function_id=fns[0].function_id, args=base, deadline=past)
     assert resp.status.code == codes.DEADLINE_EXCEEDED, (
         f"an already-expired deadline must yield CODE_DEADLINE_EXCEEDED; got {status_text(resp)}"
+    )
+
+
+def _probe_value(protocol, arg, raw):
+    """`raw`, a TOML scalar from the manifest, as a Value of the arg's type."""
+    v = protocol.Value()
+    v.type = arg.type
+    if arg.type == protocol.VALUE_TYPE_BOOL and isinstance(raw, bool):
+        v.bool_value = raw
+    elif arg.type == protocol.VALUE_TYPE_INT64 and isinstance(raw, int) and not isinstance(raw, bool):
+        v.int64_value = raw
+    elif arg.type == protocol.VALUE_TYPE_UINT64 and isinstance(raw, int) and not isinstance(raw, bool):
+        v.uint64_value = raw
+    elif arg.type == protocol.VALUE_TYPE_DOUBLE and isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        v.double_value = float(raw)
+    elif arg.type == protocol.VALUE_TYPE_STRING and isinstance(raw, str):
+        v.string_value = raw
+    else:
+        return None
+    return v
+
+
+def _shown(value) -> str:
+    kind = value.WhichOneof("kind")
+    return repr(getattr(value, kind)) if kind else "unset"
+
+
+def _read_one(client: AdppClient, codes, status_text, device: str, signal: str):
+    resp = client.read_signals(device, [signal])
+    assert resp.status.code == codes.OK, f"reading the probe signal {device}/{signal}: {status_text(resp)}"
+    values = [sv.value for sv in resp.read_signals.values if sv.signal_id == signal]
+    assert len(values) == 1, f"the probe read returned no value for {signal!r}"
+    return values[0]
+
+
+# §8.4: a provider MUST NOT invoke the function when the deadline has already
+# expired. The status code alone cannot show it, so a provider names a probe in
+# its manifest: a function whose call changes a signal (protocol#109).
+def test_l2_expired_deadline_never_invokes_the_function(
+    client: AdppClient, codes, status_text, protocol, profile
+) -> None:
+    probe = profile.deadline_probe
+    if probe is None:
+        pytest.skip("the manifest names no [deadline_probe]")
+    meta, _dev, _fns = _ready_for_calls(client)
+    if meta.get("supports_deadlines") != "true":
+        pytest.skip("provider does not advertise supports_deadlines")
+    caps = client.describe_device(probe.device).describe_device.capabilities
+    fn = next((f for f in caps.functions if f.name == probe.function), None)
+    assert fn is not None, f"device {probe.device!r} has no function {probe.function!r}"
+    args = _synth_required_args(protocol, fn) or {}
+    for arg in fn.args:
+        if arg.name in probe.args:
+            value = _probe_value(protocol, arg, probe.args[arg.name])
+            assert value is not None, f"[deadline_probe] args.{arg.name} does not fit its type"
+            args[arg.name] = value
+    unknown = set(probe.args) - {a.name for a in fn.args}
+    assert not unknown, f"[deadline_probe] args name no argument of {probe.function}: {sorted(unknown)}"
+
+    before = _read_one(client, codes, status_text, probe.device, probe.signal)
+    past = (int(time.time()) - 3600, 0)
+    expired = client.call(probe.device, function_id=fn.function_id, args=args, deadline=past)
+    assert expired.status.code == codes.DEADLINE_EXCEEDED, (
+        f"an already-expired deadline must yield CODE_DEADLINE_EXCEEDED; got {status_text(expired)}"
+    )
+    after = _read_one(client, codes, status_text, probe.device, probe.signal)
+    assert after == before, (
+        f"{probe.function} ran although its deadline had expired: "
+        f"{probe.signal} went from {_shown(before)} to {_shown(after)}"
+    )
+
+    # The probe must work, or the check above proves nothing.
+    ok = client.call(probe.device, function_id=fn.function_id, args=args)
+    assert ok.status.code == codes.OK, f"the probe call without a deadline failed: {status_text(ok)}"
+    changed = _read_one(client, codes, status_text, probe.device, probe.signal)
+    assert changed != before, (
+        f"[deadline_probe] does not observe its call: "
+        f"{probe.signal} stayed {_shown(before)} after {probe.function} ran"
     )
 
 

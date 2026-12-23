@@ -20,6 +20,12 @@ Manifest format (TOML)::
 
     [waivers]                                   # optional; test base-name -> reason
     test_cli_version_flag = "no --version (<owner>/<repo>#<issue-number>)"
+
+    [deadline_probe]                            # optional (L2); see ADPP-CONFORMANCE.md
+    device = "heater0"                          # a device the config yields
+    function = "set_power"                      # a function whose call changes...
+    signal = "power"                            # ...this signal, and nothing else does
+    args = { power = 1.0 }                      # optional; values for the call
 """
 
 from __future__ import annotations
@@ -42,6 +48,18 @@ SUPPORTED_CONFORMANCE_LEVEL = 2
 
 
 @dataclass(frozen=True)
+class DeadlineProbe:
+    """A function whose call changes a signal the harness can read, so it can
+    check that a call with an expired deadline never ran (semantics.md §8.4)."""
+
+    device: str
+    function: str
+    signal: str
+    # arg name -> a TOML scalar, typed by the function's spec at call time
+    args: dict[str, bool | int | float | str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
 class ProviderProfile:
     expected_provider_name: str
     has_mock_devices: bool = True  # config yields at least one describable device
@@ -51,6 +69,7 @@ class ProviderProfile:
     conformance_level: int = 1
     # test-function base name -> reason (applied as a strict xfail)
     known_xfails: dict[str, str] = field(default_factory=dict)
+    deadline_probe: DeadlineProbe | None = None
 
     def xfail_reason(self, test_name: str) -> str | None:
         return self.known_xfails.get(test_name)
@@ -75,11 +94,12 @@ def load_profile(path: Path) -> ProviderProfile:
         "has_mock_devices",
         "conformance_level",
         "waivers",
+        "deadline_probe",
     }
     if unknown_keys:
         raise SystemExit(
             f"--provider-profile {path}: unknown key(s) {sorted(unknown_keys)} "
-            f"(allowed: provider_name, has_mock_devices, conformance_level, waivers). "
+            f"(allowed: provider_name, has_mock_devices, conformance_level, waivers, deadline_probe). "
             f"Check for a typo."
         )
 
@@ -122,4 +142,28 @@ def load_profile(path: Path) -> ProviderProfile:
         has_mock_devices=has_mock_devices,
         conformance_level=conformance_level,
         known_xfails=dict(waivers),
+        deadline_probe=_load_deadline_probe(path, data.get("deadline_probe")),
     )
+
+
+def _load_deadline_probe(path: Path, raw: object) -> DeadlineProbe | None:
+    if raw is None:
+        return None
+    where = f"--provider-profile {path}: '[deadline_probe]'"
+    if not isinstance(raw, dict):
+        raise SystemExit(f"{where} must be a table")
+    unknown = set(raw) - {"device", "function", "signal", "args"}
+    if unknown:
+        raise SystemExit(f"{where} has unknown key(s) {sorted(unknown)} (allowed: device, function, signal, args)")
+    names = {}
+    for key in ("device", "function", "signal"):
+        value = raw.get(key)
+        if not isinstance(value, str) or not value:
+            raise SystemExit(f"{where} needs a non-empty string '{key}'")
+        names[key] = value
+    args = raw.get("args", {})
+    if not isinstance(args, dict) or not all(
+        isinstance(k, str) and isinstance(v, (bool, int, float, str)) for k, v in args.items()
+    ):
+        raise SystemExit(f"{where} 'args' must map argument names to scalars")
+    return DeadlineProbe(**names, args=dict(args))
