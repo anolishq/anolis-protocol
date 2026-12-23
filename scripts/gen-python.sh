@@ -4,7 +4,12 @@
 # CI, the release workflow and a checkout install all run this one script, so
 # the shim's module list comes from proto/ and cannot drift (#82).
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.."
+# Only ever delete gen/python in this repo's root.
+if [[ ! -f buf.gen.yaml || ! -d proto/anolis/deviceprovider/v1 ]]; then
+    echo "gen-python.sh: $(pwd) is not the anolis-protocol root; nothing removed" >&2
+    exit 1
+fi
 
 # From empty: a module left from a deleted or renamed .proto would otherwise
 # ship in the wheel. gen/python is generated and gitignored.
