@@ -6,6 +6,12 @@ All notable changes to the Anolis Device Provider Protocol (ADPP) are documented
 
 ### Added
 
+- Conformance: a provider's manifest can name a `[deadline_probe]`, a function
+  whose call changes a signal, and the L2 test
+  `test_l2_expired_deadline_never_invokes_the_function` then checks that a call
+  with an expired deadline is answered `CODE_DEADLINE_EXCEEDED` without running
+  (semantics.md §8.4; #109). The status-code test alone passed a provider that
+  ran the function first. Without a probe the new test skips.
 - **Executable profile §2 lists `provider_version`** as a recommended key of the
   `--config-schema` envelope. The workbench requires it to import a schema, and the
   profile did not mention it. Not gated by the harness. (#119)

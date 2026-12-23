@@ -396,6 +396,24 @@ def test_selftest_profile_loader_accepts_valid(tmp_path) -> None:
     assert p.xfail_reason("test_unwaived") is None
 
 
+def test_selftest_profile_loader_reads_a_deadline_probe(tmp_path) -> None:
+    f = tmp_path / "probe.toml"
+    f.write_text(
+        'provider_name = "x"\n'
+        "conformance_level = 2\n"
+        "[deadline_probe]\n"
+        'device = "heater0"\n'
+        'function = "set_power"\n'
+        'signal = "power"\n'
+        "args = { power = 1.0 }\n"
+    )
+    load_profile.cache_clear()
+    probe = load_profile(f).deadline_probe
+    assert probe is not None
+    assert (probe.device, probe.function, probe.signal) == ("heater0", "set_power", "power")
+    assert probe.args == {"power": 1.0}
+
+
 def test_selftest_profile_loader_defaults(tmp_path) -> None:
     f = tmp_path / "minimal.toml"
     f.write_text('provider_name = "x"\n')
@@ -418,6 +436,11 @@ def test_selftest_profile_loader_defaults(tmp_path) -> None:
         'provider_name = "x"\nconformance_level = "2"\n',  # non-int level
         'provider_name = "x"\nconformance_level = true\n',  # bool is not a level
         'provider_name = "x"\nconformance_level = 3\n',  # above harness-supported max
+        'provider_name = "x"\n[deadline_probe]\ndevice = "d"\nfunction = "f"\n',  # probe without signal
+        'provider_name = "x"\n[deadline_probe]\ndevice = "d"\nfunction = "f"\nsignal = "s"\n',  # no args
+        'provider_name = "x"\n[deadline_probe]\ndevice = "d"\nfunction = "f"\nsignal = 3\n',  # non-string
+        'provider_name = "x"\n[deadline_probe]\ndevice = "d"\nfunction = "f"\nsignal = "s"\nextra = 1\n',
+        'provider_name = "x"\n[deadline_probe]\ndevice = "d"\nfunction = "f"\nsignal = "s"\nargs = { a = [1] }\n',
     ],
 )
 def test_selftest_profile_loader_rejects_invalid(tmp_path, body) -> None:

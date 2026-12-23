@@ -133,6 +133,12 @@ has_mock_devices = true                     # optional, default true
 
 [waivers]                                   # test base-name -> reason (issue link)
 test_cli_version_flag = "no --version (<owner>/<repo>#<issue-number>)"
+
+[deadline_probe]                            # optional, L2; see below
+device = "heater0"
+function = "set_power"
+signal = "power"
+args = { power = 1.0 }
 ```
 
 Waivers apply as **strict** `xfail`s and may target **only executable-profile**
@@ -158,11 +164,25 @@ in its `conformance.toml` (`conformance_level`, default 1):
   `INVALID_ARGUMENT`; deadlines; OK-read value `timestamp`/`quality`.
   (Hello↔manifest level agreement applies at every level, so it runs at L1.)
 
+**An expired deadline never invokes the function** (§8.4) is checked only for a
+provider whose manifest names a `[deadline_probe]`: a function on a mock device
+whose call changes a signal that nothing else changes, and the arguments to call
+it with, which are required (each typed by the function's spec; other required
+arguments are synthesized). The test reads the signal, calls the function with an expired
+deadline, and requires `CODE_DEADLINE_EXCEEDED` and an unchanged signal; it then
+calls it without a deadline and requires the signal to change, so a probe that
+cannot observe its call fails rather than passing. Choose arguments that change
+the signal from its starting value: synthesized values are minimums or zeros,
+which usually do not. Without a probe the test skips, and a
+provider that runs the function before answering `CODE_DEADLINE_EXCEEDED` still
+passes the status-code test.
+
 **L2 behavior the harness does NOT exercise generically** — verify manually or
 with a provider-specific fixture; the suite does not claim these:
 
 - a deadline expiring *during* synchronous execution (needs a deterministic slow
-  function), and proving a rejected call produced *no side effects*;
+  function), and, beyond the expired-deadline probe, that a rejected call
+  produced *no side effects*;
 - on a provider whose mock backend returns `UNAVAILABLE`, the bounds / non-finite
   / deadline tests skip — they need an `OK` call to isolate argument validation
   or the deadline (for the deadline tests, the same call with no deadline). A
