@@ -464,8 +464,7 @@ def test_l2_expired_deadline_never_invokes_the_function(
     probe = profile.deadline_probe
     if probe is None:
         pytest.skip("the manifest names no [deadline_probe]")
-    meta, _dev, _fns = _ready_for_calls(client)
-    if meta.get("supports_deadlines") != "true":
+    if _ready_for_calls(client, codes, status_text).get("supports_deadlines") != "true":
         pytest.skip("provider does not advertise supports_deadlines")
     caps = client.describe_device(probe.device).describe_device.capabilities
     fn = next((f for f in caps.functions if f.name == probe.function), None)
