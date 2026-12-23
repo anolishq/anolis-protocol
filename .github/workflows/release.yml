@@ -64,34 +64,8 @@ jobs:
         with:
           setup_only: true
 
-      - name: Generate Python bindings
-        run: buf generate
-
-      - name: Create Python package init files
-        run: |
-          mkdir -p gen/python/anolis/deviceprovider/v1
-          touch gen/python/anolis/__init__.py
-          touch gen/python/anolis/deviceprovider/__init__.py
-          touch gen/python/anolis/deviceprovider/v1/__init__.py
-
-      - name: Create protocol_pb2 compatibility shim
-        run: |
-          cat > gen/python/protocol_pb2.py <<'EOF'
-          """Compatibility shim: re-exports all ADPP v1 generated classes.
-
-          Import as: import protocol_pb2 as protocol
-          """
-          from anolis.deviceprovider.v1.call_pb2 import *
-          from anolis.deviceprovider.v1.envelope_pb2 import *
-          from anolis.deviceprovider.v1.handshake_pb2 import *
-          from anolis.deviceprovider.v1.health_pb2 import *
-          from anolis.deviceprovider.v1.inventory_pb2 import *
-          from anolis.deviceprovider.v1.readiness_pb2 import *
-          from anolis.deviceprovider.v1.status_pb2 import *
-          from anolis.deviceprovider.v1.telemetry_pb2 import *
-          from anolis.deviceprovider.v1.types_pb2 import *
-          from anolis.deviceprovider.v1.value_pb2 import *
-          EOF
+      - name: Generate Python bindings + package shims
+        run: scripts/gen-python.sh
 
       - name: Build Python wheel
         run: python -m build --wheel --outdir dist/

@@ -55,24 +55,7 @@ jobs:
         with:
           setup_only: true
       - name: Generate Python bindings + package shims
-        run: |
-          buf generate
-          touch gen/python/anolis/__init__.py \
-                gen/python/anolis/deviceprovider/__init__.py \
-                gen/python/anolis/deviceprovider/v1/__init__.py
-          cat > gen/python/protocol_pb2.py <<'EOF'
-          """Compatibility shim: re-exports all ADPP v1 generated classes."""
-          from anolis.deviceprovider.v1.call_pb2 import *
-          from anolis.deviceprovider.v1.envelope_pb2 import *
-          from anolis.deviceprovider.v1.handshake_pb2 import *
-          from anolis.deviceprovider.v1.health_pb2 import *
-          from anolis.deviceprovider.v1.inventory_pb2 import *
-          from anolis.deviceprovider.v1.readiness_pb2 import *
-          from anolis.deviceprovider.v1.status_pb2 import *
-          from anolis.deviceprovider.v1.telemetry_pb2 import *
-          from anolis.deviceprovider.v1.types_pb2 import *
-          from anolis.deviceprovider.v1.value_pb2 import *
-          EOF
+        run: scripts/gen-python.sh
       - name: Install the wheel (with conformance extra)
         run: pip install ".[conformance]"
       - name: Verifier self-tests (hermetic — no external binary)
