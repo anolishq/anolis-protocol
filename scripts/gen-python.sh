@@ -6,6 +6,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# From empty: a module left from a deleted or renamed .proto would otherwise
+# ship in the wheel. gen/python is generated and gitignored.
+rm -rf gen/python
 buf generate
 
 pkg=gen/python/anolis/deviceprovider/v1
