@@ -18,6 +18,13 @@ All notable changes to the Anolis Device Provider Protocol (ADPP) are documented
 
 ### Fixed
 
+- The wheel builds from a checkout: `scripts/gen-python.sh` generates
+  `gen/python` (`buf generate`, the package `__init__.py` files and the
+  `protocol_pb2` shim), and CI, the release workflow and the README's checkout
+  install all run it. The shim's module list now comes from `proto/`; it was
+  written out by hand twice, in `ci.yml` and `release.yml` (#82).
+- `buf.lock` is gone: it pinned `buf.build/googleapis/googleapis`, which
+  `buf.yaml` never declared and no proto imports (#82).
 - **L2 deadline tests take a checked handshake and compare with an `OK` call.**
   `test_l2_expired_deadline_exceeded` and
   `test_l2_malformed_deadline_is_invalid_argument` ignored the Hello and WaitReady

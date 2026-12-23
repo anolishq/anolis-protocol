@@ -37,8 +37,8 @@ The cross-provider **conformance harness** (the `[conformance]` extra + the
 
 ```sh
 pip install "anolis-protocol[conformance] @ https://github.com/anolishq/anolis-protocol/releases/download/v1.10.0/anolis_protocol-1.10.0-py3-none-any.whl"
-# or, from a checkout with tags fetched, after generating gen/python and its
-# package shims as in .github/workflows/ci.yml: pip install ".[conformance]"
+# or, from a checkout with tags fetched and the buf CLI installed:
+#   scripts/gen-python.sh && pip install ".[conformance]"
 ```
 
 **buf BSR (code generation):**
@@ -76,7 +76,7 @@ buf generate
 anolis-protocol/
 ├── buf.yaml              # Buf v2 module config (lint, breaking)
 ├── buf.gen.yaml          # Canonical generation config (Python)
-├── buf.lock              # Pinned dependency hashes
+├── scripts/gen-python.sh # Generates gen/python for the wheel (bindings + shims)
 ├── proto/
 │   └── anolis/
 │       └── deviceprovider/

@@ -7,8 +7,9 @@
 
 ## Build / test
 
-- `buf generate` regenerates the Python bindings under `gen/python/` (CI does
-  this; do not hand-edit generated files).
+- `scripts/gen-python.sh` regenerates `gen/python/` (`buf generate`, the
+  package `__init__.py` files and the `protocol_pb2` shim); CI and the release
+  workflow run it too. Do not hand-edit generated files.
 - `pip install ".[conformance]"` then `anolis-adpp-conformance --self-test`
   runs the verifier self-tests; `pytest` for the rest.
 - `buf lint` / `buf format` / `buf breaking` gate the proto sources.
