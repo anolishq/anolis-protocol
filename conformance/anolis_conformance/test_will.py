@@ -229,15 +229,45 @@ def test_will_observe_second_silence_is_episode_2(ready_client, protocol, codes,
 def test_will_repeat_set_will_does_not_restart_silence(
     ready_client, protocol, codes, status_text
 ) -> None:
-    # The timer runs from the SetWill that began the generation. Each wait is
-    # 0.7 of the timeout, their sum 1.4 of it.
-    part = 0.7 * _TIMEOUT_MS / 1000.0
-    _observe(ready_client, protocol, codes, status_text, generation=2, timeout_ms=_TIMEOUT_MS)
-    time.sleep(part)
-    _observe(ready_client, protocol, codes, status_text, generation=2, timeout_ms=_TIMEOUT_MS)
-    time.sleep(part)
+    # The timer runs from the SetWill that began the generation. Its own 2 s
+    # timeout and two 1.2 s waits: a conformant provider sees 2.4 s of silence,
+    # and one that restarts the timer on the repeat slips through only if the
+    # runner stalls 0.8 s or more.
+    timeout_ms = 2000
+    _observe(ready_client, protocol, codes, status_text, generation=2, timeout_ms=timeout_ms)
+    time.sleep(1.2)
+    _observe(ready_client, protocol, codes, status_text, generation=2, timeout_ms=timeout_ms)
+    time.sleep(1.2)
     hb = _heartbeat(ready_client, codes, status_text)
     assert hb.HasField("report"), (
         "no EpisodeReport: a repeated SetWill of the same generation restarted the silence timer"
     )
     assert hb.report.cause == protocol.EpisodeReport.CAUSE_HEARTBEAT_SILENCE
+
+
+def test_will_new_generation_restarts_silence(ready_client, protocol, codes, status_text) -> None:
+    # A SetWill that begins a generation restarts the timer (semantics.md §13.2).
+    # With T = 2 s and waits of 0.6 T, the heartbeat comes 1.2 s after the new
+    # generation, 0.8 s inside T, and 2.4 s after the first heartbeat, 0.4 s past
+    # it. A conformant provider fails only if the runner stalls 0.8 s or more;
+    # one that keeps the old timer reports a loss however the runner runs.
+    timeout_ms = 2000
+    _observe(ready_client, protocol, codes, status_text, generation=1, timeout_ms=timeout_ms)
+    _heartbeat(ready_client, codes, status_text)
+    time.sleep(1.2)
+    _observe(ready_client, protocol, codes, status_text, generation=2, timeout_ms=timeout_ms)
+    time.sleep(1.2)
+    hb = _heartbeat(ready_client, codes, status_text)
+    assert not hb.HasField("report"), (
+        f"a loss 1.2 s after a new generation, on a {timeout_ms} ms timeout: the SetWill "
+        f"that began generation 2 did not restart the silence timer ({hb.report})"
+    )
+    time.sleep(1.5 * timeout_ms / 1000.0)
+    hb = _heartbeat(ready_client, codes, status_text)
+    assert hb.HasField("report"), (
+        f"no EpisodeReport after {1.5 * timeout_ms / 1000.0:.1f} s without a heartbeat"
+    )
+    assert hb.report.cause == protocol.EpisodeReport.CAUSE_HEARTBEAT_SILENCE
+    assert hb.report.generation == 2
+    hb = _heartbeat(ready_client, codes, status_text)
+    assert not hb.HasField("report"), f"the loss was reported twice: {hb.report}"

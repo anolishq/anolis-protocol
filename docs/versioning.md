@@ -59,7 +59,9 @@ an opt-in contract beside the levels. Its clauses, tagged `[cap: <name>]`, bind
 only a provider that advertises it in Hello metadata, at any level. The harness
 runs its tests only for a provider whose manifest lists it in `capabilities`.
 Introducing a capability is **MINOR**, like a new level: no existing provider
-takes it on.
+takes it on. While a capability's clauses are marked provisional, they may
+change in a MINOR release; once they are not, tightening them follows the level
+rule above.
 
 ## Proto Rules
 

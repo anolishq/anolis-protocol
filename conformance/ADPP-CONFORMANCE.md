@@ -221,8 +221,9 @@ capabilities = ["will"]
 A test marked `capability(name)` runs only for a provider whose manifest lists
 `name`, and is reported skipped otherwise. A manifest that lists a capability
 this harness does not know is rejected, so a typo cannot skip a capability's
-tests and pass. A `capability` marker in the harness itself that does not name
-exactly one known capability is a collection error. The harness knows one
+tests and pass. A `capability` marker in the harness itself that names no
+capability, an unknown one or more than one, or uses keyword arguments, is a
+collection error. The harness knows one
 capability:
 
 - **`will`** (`test_will.py`, provisional, semantics.md §13): the observe regime
@@ -239,7 +240,9 @@ capability:
   `EpisodeReport` with episode 1, `CAUSE_HEARTBEAT_SILENCE`,
   `DISPOSITION_CANCELLED` and no outcomes, and the reply after it carries none;
   a second silence after that gives one report with episode 2, then none; a
-  repeated SetWill does not restart the silence timer (two waits of 0.7 s).
+  repeated SetWill does not restart the silence timer (a 2 s timeout, two waits
+  of 1.2 s), and a SetWill that begins a new generation does (a 2 s timeout:
+  no report 1.2 s after the new generation, one after 3 s more).
   `HeartbeatResponse.stop_revision` and `held` are not checked: stage 1 does
   not define them in these regimes.
 

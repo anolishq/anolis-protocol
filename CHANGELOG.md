@@ -25,7 +25,9 @@ All notable changes to the Anolis Device Provider Protocol (ADPP) are documented
 - Conformance: a manifest can list optional `capabilities` (`["will"]`); a test
   marked `capability(name)` runs only when its capability is listed and is
   skipped otherwise, at any conformance level. An unknown capability is
-  rejected, and so is a `capability` marker that names no known capability.
+  rejected. A `capability` marker in the harness that names no capability, an
+  unknown one or more than one, or that uses keyword arguments, is a collection
+  error.
   `versioning.md` classifies introducing a capability as MINOR.
   `test_will.py` checks the observe regime against a provider that
   declares `will`, and the self-tests run it against a scripted provider.

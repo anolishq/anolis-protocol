@@ -1193,13 +1193,18 @@ while True:
         elif will is not None and w.generation == generation and content != will \
                 and mode != "accept_changed_will":
             refusal = "the last generation with a different will"
+        repeat = will is not None and w.generation == generation and content == will
+        if mode == "refuse_observe" or (mode == "refuse_repeat" and repeat):
+            refusal = "refused"
         if mode == "apply_then_refuse" and refusal:
             generation = w.generation
         if refusal:
             status("CODE_INVALID_ARGUMENT", refusal)
         else:
-            repeat = will is not None and w.generation == generation and content == will
-            if not repeat or mode == "repeat_restarts_timer":
+            if mode == "new_generation_keeps_timer":
+                if will is None:
+                    mark = now
+            elif not repeat or mode == "repeat_restarts_timer":
                 mark = now
             regime, generation, timeout_ms, will = w.regime, w.generation, w.heartbeat_timeout_ms, content
             resp.set_will.SetInParent()
@@ -1246,6 +1251,7 @@ _WILL_TESTS = (
     "test_will_observe_silence_reported_once",
     "test_will_observe_second_silence_is_episode_2",
     "test_will_repeat_set_will_does_not_restart_silence",
+    "test_will_new_generation_restarts_silence",
 )
 
 
@@ -1282,6 +1288,9 @@ def test_selftest_will_skipped_without_the_capability(will_provider, tmp_path, t
         ("test_will_observe_silence_reported_once", "episode_from_0"),
         ("test_will_observe_second_silence_is_episode_2", "episode_stuck"),
         ("test_will_repeat_set_will_does_not_restart_silence", "repeat_restarts_timer"),
+        ("test_will_new_generation_restarts_silence", "new_generation_keeps_timer"),
+        ("test_will_set_will_observe_accepted", "refuse_observe"),
+        ("test_will_set_will_repeat_accepted", "refuse_repeat"),
     ],
 )
 def test_selftest_will_violation_fails(will_provider, tmp_path, test_name, bad_mode) -> None:
