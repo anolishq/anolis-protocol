@@ -4,6 +4,8 @@ All notable changes to the Anolis Device Provider Protocol (ADPP) are documented
 
 ## [Unreleased]
 
+## [v1.11.0] — 2026-12-26
+
 ### Added
 
 - **Controller-loss messages for the observe regime** (capability `will`,
@@ -72,7 +74,10 @@ All notable changes to the Anolis Device Provider Protocol (ADPP) are documented
   provider that mapped an unmet hint to `CODE_UNAVAILABLE` passed the §7.3 gate.
   It now repeats the pair, hinted read first. It fails only if the hinted read is
   `CODE_UNAVAILABLE` and the hint-free read is `OK` on every round. A failure
-  that recovers, or that hits the hint-free read too, stays exempt. (#82)
+  that recovers, or that hits the hint-free read too, stays exempt. This is the
+  one change in the release that can fail a provider that passed L1 before:
+  one that answers an unmet hint with `CODE_UNAVAILABLE`, which §7.3 already
+  forbade. (#82)
 - **L2 bounds, non-finite and deadline tests never call a function earlier than its
   `min_interval_ms`.** The wait between calls was capped at 2 s, so a provider that
   enforces a longer interval refused the next call for rate, and the test reported
