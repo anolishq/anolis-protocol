@@ -268,3 +268,23 @@ class AdppClient:
         req = self.protocol.Request(request_id=self._request_id())
         req.get_health.SetInParent()
         return self.send_request(req)
+
+    def set_will(
+        self,
+        *,
+        generation: int,
+        regime: int,
+        heartbeat_timeout_ms: int = 0,
+        calls: Sequence[Any] = (),
+    ) -> Any:
+        req = self.protocol.Request(request_id=self._request_id())
+        req.set_will.generation = generation
+        req.set_will.regime = regime
+        req.set_will.heartbeat_timeout_ms = heartbeat_timeout_ms
+        req.set_will.calls.extend(calls)
+        return self.send_request(req)
+
+    def heartbeat(self) -> Any:
+        req = self.protocol.Request(request_id=self._request_id())
+        req.heartbeat.SetInParent()
+        return self.send_request(req)

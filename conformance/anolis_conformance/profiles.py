@@ -17,6 +17,7 @@ Manifest format (TOML)::
     provider_name = "anolis-provider-<name>"    # required; asserted against Hello
     has_mock_devices = true                     # optional, default true
     conformance_level = 1                       # optional, default 1 (>=1)
+    capabilities = ["will"]                     # optional, default []; see SUPPORTED_CAPABILITIES
 
     [waivers]                                   # optional; test base-name -> reason
     test_cli_version_flag = "no --version (<owner>/<repo>#<issue-number>)"
@@ -46,6 +47,11 @@ else:  # pragma: no cover - exercised only on 3.10
 # ships the level's complete gating tests + selector.
 SUPPORTED_CONFORMANCE_LEVEL = 2
 
+# The capabilities this harness has tests for (semantics.md "[cap: <name>]"). A
+# manifest may not declare one it does not know: a typo would otherwise skip the
+# capability's tests and report a misleading pass.
+SUPPORTED_CAPABILITIES = frozenset({"will"})
+
 
 @dataclass(frozen=True)
 class DeadlineProbe:
@@ -67,6 +73,9 @@ class ProviderProfile:
     # docs/semantics.md "Conformance levels"). The harness applies requirements up
     # to this level. Default 1 keeps existing manifests valid.
     conformance_level: int = 1
+    # Optional capabilities the provider implements, at any level (semantics.md
+    # "[cap: <name>]"). A test marked capability(name) runs only when listed here.
+    capabilities: frozenset[str] = frozenset()
     # test-function base name -> reason (applied as a strict xfail)
     known_xfails: dict[str, str] = field(default_factory=dict)
     deadline_probe: DeadlineProbe | None = None
@@ -93,14 +102,15 @@ def load_profile(path: Path) -> ProviderProfile:
         "provider_name",
         "has_mock_devices",
         "conformance_level",
+        "capabilities",
         "waivers",
         "deadline_probe",
     }
     if unknown_keys:
         raise SystemExit(
             f"--provider-profile {path}: unknown key(s) {sorted(unknown_keys)} "
-            f"(allowed: provider_name, has_mock_devices, conformance_level, waivers, deadline_probe). "
-            f"Check for a typo."
+            f"(allowed: provider_name, has_mock_devices, conformance_level, capabilities, waivers, "
+            f"deadline_probe). Check for a typo."
         )
 
     provider_name = data.get("provider_name")
@@ -129,6 +139,19 @@ def load_profile(path: Path) -> ProviderProfile:
             f"gates level {conformance_level}."
         )
 
+    capabilities = data.get("capabilities", [])
+    if not isinstance(capabilities, list) or not all(isinstance(c, str) for c in capabilities):
+        raise SystemExit(
+            f"--provider-profile {path}: 'capabilities' must be a list of strings"
+        )
+    unknown_caps = set(capabilities) - SUPPORTED_CAPABILITIES
+    if unknown_caps:
+        raise SystemExit(
+            f"--provider-profile {path}: capabilities {sorted(unknown_caps)} are not known to "
+            f"this harness (known: {sorted(SUPPORTED_CAPABILITIES)}). Check for a typo, or pin a "
+            f"harness release that tests them."
+        )
+
     waivers = data.get("waivers", {})
     if not isinstance(waivers, dict) or not all(
         isinstance(k, str) and isinstance(v, str) for k, v in waivers.items()
@@ -141,6 +164,7 @@ def load_profile(path: Path) -> ProviderProfile:
         expected_provider_name=provider_name,
         has_mock_devices=has_mock_devices,
         conformance_level=conformance_level,
+        capabilities=frozenset(capabilities),
         known_xfails=dict(waivers),
         deadline_probe=_load_deadline_probe(path, data.get("deadline_probe")),
     )

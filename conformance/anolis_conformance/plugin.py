@@ -23,7 +23,7 @@ from pathlib import Path
 import pytest
 
 from .client import AdppClient
-from .profiles import load_profile
+from .profiles import SUPPORTED_CAPABILITIES, load_profile
 
 _PROVIDER_OPTS = ("--provider-bin", "--provider-config", "--provider-profile")
 
@@ -41,6 +41,11 @@ def pytest_configure(config: pytest.Config) -> None:
         "markers",
         "conformance_level(n): runs only when the provider's declared conformance_level "
         ">= n. Untagged tests are level 1.",
+    )
+    config.addinivalue_line(
+        "markers",
+        "capability(name): runs only when the provider's manifest lists name in "
+        "capabilities; skipped otherwise.",
     )
 
     # The gating set excludes experimental checks unless the caller selects
@@ -152,6 +157,32 @@ def pytest_collection_modifyitems(
         config.hook.pytest_deselected(items=above_level)
         skip = set(above_level)
         items[:] = [i for i in items if i not in skip]
+
+    # Capability gating: a test marked capability(name) tests an optional
+    # capability (semantics.md "[cap: <name>]"), at any level. It runs only when
+    # the manifest lists the capability, and is reported skipped otherwise. A
+    # marker without a known name is a harness bug: it would skip or run the test
+    # silently, so it fails collection.
+    for item in items:
+        marker = item.get_closest_marker("capability")
+        if marker is None:
+            continue
+        name = capability_name(item.nodeid, marker)
+        if name not in profile.capabilities:
+            item.add_marker(
+                pytest.mark.skip(reason=f"capability {name!r} not in the manifest's capabilities")
+            )
+
+
+def capability_name(nodeid: str, marker: pytest.Mark) -> str:
+    """The capability a ``capability(name)`` marker names; a UsageError unless it
+    names exactly one capability this harness knows."""
+    if len(marker.args) != 1 or marker.kwargs or marker.args[0] not in SUPPORTED_CAPABILITIES:
+        raise pytest.UsageError(
+            f"{nodeid}: a capability marker takes one of {sorted(SUPPORTED_CAPABILITIES)}; "
+            f"got args {marker.args!r}, kwargs {marker.kwargs!r}"
+        )
+    return marker.args[0]
 
 
 @pytest.fixture(scope="session")

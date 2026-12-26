@@ -23,6 +23,11 @@ This document defines the **normative semantics** of the
 > declares one in its manifest, the two MUST agree, and the value MUST be a level
 > the verifier implements. A verifier MUST reject a declared level it does not
 > implement rather than silently testing a lower bar.
+>
+> A **capability** is separate from levels: an optional contract a provider
+> takes on at any level by advertising it in Hello metadata and declaring it in
+> its manifest (`capabilities`). Its clauses are tagged `[cap: <name>]`;
+> the first is `will` (§13).
 
 ---
 
@@ -390,3 +395,102 @@ ADPP v1 does not define authentication.
 For local IPC, rely on OS-level permissions (e.g., Unix socket ownership).
 For network transports, ADPP SHOULD be wrapped in an authenticated and
 encrypted channel appropriate to the deployment.
+
+---
+
+## 13. Capability will: controller loss (provisional)
+
+> **Provisional.** The clauses in this section are the first stage of the
+> controller-loss capability (anolishq/anolis#985) and may change until its
+> stage 2. The messages and field numbers in `will.proto` and `envelope.proto`
+> are final and will not be renumbered. Only the observe regime is specified
+> here; the enforce regime follows in a later stage.
+
+### 13.1 The capability
+
+A provider advertises the capability with the Hello metadata key
+`supports_will` (`"true"` or `"false"`; **absent ⇒ `"false"`**), and declares it
+in its conformance manifest (`capabilities = ["will"]`). A provider that
+advertises `"true"` takes on the clauses below, tagged **[cap: will]**, at any
+conformance level. The runtime sends `SetWillRequest` and `HeartbeatRequest`
+only to such a provider; others answer them with an error today
+(`CODE_INVALID_ARGUMENT` in the Python and Rust SDKs), and these clauses do not
+change that.
+
+Each provider session has a **regime**, which only rises:
+
+- **legacy**: the session behaves exactly as without this capability. Every
+  session starts here.
+- **observe**: as legacy, plus a silence timer whose losses are reported. It
+  revokes nothing and runs nothing, and keeps every fallback and exit stop.
+- **enforce**: the session has accepted a will (a later stage).
+
+A session in legacy or observe is in state **Legacy**
+(`SESSION_STATE_LEGACY`).
+
+### 13.2 SetWill
+
+- **[cap: will]** The runtime enters the observe regime with a
+  `SetWillRequest` whose `regime` is `REGIME_OBSERVE` and whose `calls` is
+  empty. It does not send `REGIME_LEGACY`: that is where every session starts.
+- **[cap: will]** *Stage 1:* a SetWill whose `regime` is `REGIME_UNSPECIFIED`
+  or `REGIME_LEGACY` is refused with `CODE_INVALID_ARGUMENT` in every regime,
+  and changes nothing.
+- **[cap: will]** *Stage 1:* a SetWill with `REGIME_OBSERVE` that carries
+  calls is refused with `CODE_INVALID_ARGUMENT` whatever the calls are, without
+  validating them, and changes nothing. An observe will carries no calls,
+  since the observe regime only times and reports silence; an enforce will's
+  calls are validated as in §8.3 (stage 2).
+- **[cap: will]** `generation` is chosen by the runtime and never falls on a
+  session. These are `CODE_INVALID_ARGUMENT`: a generation below the last
+  one, the last generation with a different will (a different
+  `heartbeat_timeout_ms`, `regime` or `calls`), and a regime below the
+  session's. A refused SetWill changes nothing: the session keeps its regime,
+  its generation and its silence timer.
+- **[cap: will]** The last generation with the same will is accepted and
+  changes nothing, so a SetWill whose reply was lost can be sent again. Such a
+  repeat does not restart the silence timer. A SetWill that begins a
+  generation (the first accepted with that generation) restarts it.
+- **[cap: will]** *Stage 1:* a provider that does not implement the enforce
+  regime refuses a SetWill with `REGIME_ENFORCE` with `CODE_INVALID_ARGUMENT`,
+  and the session stays as it was. This clause is provisional; a provider that
+  implements the enforce regime will accept it as a later stage specifies.
+
+### 13.3 The silence timer (observe regime)
+
+- **[cap: will]** With `heartbeat_timeout_ms` above 0, an observe-regime
+  provider is in loss when no `HeartbeatRequest` has arrived for that long, on a
+  monotonic clock, counted from the last heartbeat or the last SetWill that
+  began a generation (§13.2), whichever is latest. An idempotent repeat is
+  accepted but does not restart the timer. With `heartbeat_timeout_ms` 0 there is no
+  silence timer.
+- **[cap: will]** Other requests do not count: the runtime's poll threads can
+  keep reading while the thread that sends heartbeats is stuck.
+- **[cap: will]** Before it declares loss, the provider reads the complete
+  frames already buffered, without waiting for more. A complete
+  `HeartbeatRequest` among them counts, a partial frame does not, and several
+  count as one.
+- **[cap: will]** In the observe regime a loss is an episode with
+  `CAUSE_HEARTBEAT_SILENCE`, no outcomes, and `DISPOSITION_CANCELLED` once a
+  heartbeat arrives. The reply to that heartbeat carries its `EpisodeReport`
+  once, and nothing else happens: the provider revokes nothing and runs
+  nothing. `EpisodeReport.episode` counts episodes on the session from 1, and
+  `generation` is the generation in force when the loss began. The heartbeat
+  restarts the timer, so a later silence is a new episode.
+
+### 13.4 Heartbeat
+
+- **[cap: will]** A provider answers `HeartbeatRequest` in every state. In the
+  legacy and observe regimes its `HeartbeatResponse` carries
+  `state = SESSION_STATE_LEGACY`, the session's `regime`, and the `generation`
+  of the last accepted SetWill (0 before one). It carries a `report` only as
+  §13.3 says.
+- **[cap: will]** *Stage 1:* stage 1 does not define `stop_revision` or `held`
+  in the legacy and observe regimes, and a client MUST NOT rely on them there. A
+  later stage may count observe-regime losses in `stop_revision`.
+
+### 13.5 Session end
+
+- **[cap: will]** Legacy and observe sessions keep today's EOF and SIGTERM
+  behaviour (`profiles/anolis-executable-profile-v1.md` §4). The observe regime
+  revokes nothing and runs nothing, on a loss or at the end of the session.

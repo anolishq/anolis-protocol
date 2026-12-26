@@ -54,6 +54,15 @@ that first ships a level's tests is recorded in `CHANGELOG.md`.
 Out-of-tree providers declare their target level the same way, adopting levels on
 their own schedule rather than being broken by a harness bump.
 
+**Capabilities.** A capability (for example `will`; see `semantics.md` §13) is
+an opt-in contract beside the levels. Its clauses, tagged `[cap: <name>]`, bind
+only a provider that advertises it in Hello metadata, at any level. The harness
+runs its tests only for a provider whose manifest lists it in `capabilities`.
+Introducing a capability is **MINOR**, like a new level: no existing provider
+takes it on. While a capability's clauses are marked provisional, they may
+change in a MINOR release; once they are not, tightening them is breaking, as
+above, and comes as a new opt-in level or capability.
+
 ## Proto Rules
 
 - Never reuse removed or deprecated field numbers.
