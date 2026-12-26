@@ -1142,9 +1142,9 @@ def check_silence(now):
     if regime != p.REGIME_OBSERVE or not timeout_ms or mark is None or pending is not None:
         return
     if now - mark > timeout_ms / 1000.0:
-        episodes += 1
+        episodes = 1 if mode == "episode_stuck" else episodes + 1
         pending = p.EpisodeReport(
-            episode=episodes, generation=generation, revision=1,
+            episode=episodes - (mode == "episode_from_0"), generation=generation, revision=1,
             cause=p.EpisodeReport.CAUSE_HEARTBEAT_SILENCE,
             disposition=p.EpisodeReport.DISPOSITION_CANCELLED)
         pending.started_at.GetCurrentTime()
@@ -1182,7 +1182,7 @@ while True:
             pass
         elif not_sent:
             refusal = "regime is not sent"
-        elif w.calls:
+        elif w.calls and mode != "accept_calls":
             refusal = "calls are not supported"
         elif w.regime == p.REGIME_ENFORCE and mode != "accept_enforce":
             refusal = "the enforce regime is not implemented"
@@ -1208,6 +1208,8 @@ while True:
         hb.state = p.SESSION_STATE_ARMED if mode == "wrong_state" and regime == p.REGIME_OBSERVE \
             else p.SESSION_STATE_LEGACY
         hb.regime = regime; hb.generation = generation
+        if mode == "legacy_generation_nonzero" and regime == p.REGIME_LEGACY:
+            hb.generation = 1
         if pending is not None and mode != "no_report":
             hb.report.CopyFrom(pending)
         if mode != "report_twice":
@@ -1239,8 +1241,10 @@ _WILL_TESTS = (
     "test_will_set_will_lower_regime_refused",
     "test_will_set_will_regime_not_sent_refused[REGIME_UNSPECIFIED]",
     "test_will_set_will_regime_not_sent_refused[REGIME_LEGACY]",
+    "test_will_set_will_observe_with_calls_refused",
     "test_will_set_will_enforce_refused_in_stage_1",
     "test_will_observe_silence_reported_once",
+    "test_will_observe_second_silence_is_episode_2",
     "test_will_repeat_set_will_does_not_restart_silence",
 )
 
@@ -1262,6 +1266,7 @@ def test_selftest_will_skipped_without_the_capability(will_provider, tmp_path, t
     "test_name,bad_mode",
     [
         ("test_will_hello_advertises_supports_will", "no_supports_will"),
+        ("test_will_heartbeat_in_legacy", "legacy_generation_nonzero"),
         ("test_will_heartbeat_in_observe", "wrong_state"),
         ("test_will_set_will_lower_generation_refused", "accept_lower_generation"),
         ("test_will_set_will_lower_generation_refused", "apply_then_refuse"),
@@ -1269,13 +1274,29 @@ def test_selftest_will_skipped_without_the_capability(will_provider, tmp_path, t
         ("test_will_set_will_lower_regime_refused", "accept_lower_regime"),
         ("test_will_set_will_regime_not_sent_refused[REGIME_UNSPECIFIED]", "accept_unspecified_regime"),
         ("test_will_set_will_regime_not_sent_refused[REGIME_LEGACY]", "accept_legacy_regime"),
+        ("test_will_set_will_observe_with_calls_refused", "accept_calls"),
         ("test_will_set_will_enforce_refused_in_stage_1", "accept_enforce"),
         ("test_will_observe_silence_reported_once", "no_report"),
         ("test_will_observe_silence_reported_once", "report_twice"),
         ("test_will_observe_silence_reported_once", "other_requests_count"),
+        ("test_will_observe_silence_reported_once", "episode_from_0"),
+        ("test_will_observe_second_silence_is_episode_2", "episode_stuck"),
         ("test_will_repeat_set_will_does_not_restart_silence", "repeat_restarts_timer"),
     ],
 )
 def test_selftest_will_violation_fails(will_provider, tmp_path, test_name, bad_mode) -> None:
     outcome = _harness_outcome(will_provider, tmp_path, bad_mode, test_name, capabilities=("will",))
     assert outcome == "failed", f"{test_name} must FAIL a provider in mode {bad_mode}; got {outcome}"
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [pytest.mark.capability(), pytest.mark.capability("wil"), pytest.mark.capability("will", "x"),
+     pytest.mark.capability(name="will")],
+)
+def test_selftest_capability_marker_misuse_is_a_collection_error(marker) -> None:
+    from .plugin import capability_name
+
+    with pytest.raises(pytest.UsageError):
+        capability_name("t", marker.mark)
+    assert capability_name("t", pytest.mark.capability("will").mark) == "will"

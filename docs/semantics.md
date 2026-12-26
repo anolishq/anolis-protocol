@@ -433,8 +433,12 @@ A session in legacy or observe is in state **Legacy**
 - **[cap: will]** The runtime enters the observe regime with a
   `SetWillRequest` whose `regime` is `REGIME_OBSERVE` and whose `calls` is
   empty. It does not send `REGIME_LEGACY`: that is where every session starts.
-  A SetWill whose `regime` is `REGIME_UNSPECIFIED` or `REGIME_LEGACY` is
-  refused with `CODE_INVALID_ARGUMENT` in every regime, and changes nothing.
+- **[cap: will]** *Stage 1:* a SetWill whose `regime` is `REGIME_UNSPECIFIED`
+  or `REGIME_LEGACY` is refused with `CODE_INVALID_ARGUMENT` in every regime,
+  and changes nothing.
+- **[cap: will]** *Stage 1:* a SetWill with `REGIME_OBSERVE` that carries
+  calls is refused with `CODE_INVALID_ARGUMENT` whatever the calls are, without
+  validating them, and changes nothing. The observe regime runs no calls.
 - **[cap: will]** `generation` is chosen by the runtime and never falls on a
   session. These are `CODE_INVALID_ARGUMENT`: a generation below the last
   one, the last generation with a different will (a different
@@ -443,8 +447,8 @@ A session in legacy or observe is in state **Legacy**
   its generation and its silence timer.
 - **[cap: will]** The last generation with the same will is accepted and
   changes nothing, so a SetWill whose reply was lost can be sent again. Such a
-  repeat does not restart the silence timer. The first accepted SetWill of a
-  generation restarts it.
+  repeat does not restart the silence timer. A SetWill that begins a
+  generation (the first accepted with that generation) restarts it.
 - **[cap: will]** *Stage 1:* a provider that does not implement the enforce
   regime refuses a SetWill with `REGIME_ENFORCE` with `CODE_INVALID_ARGUMENT`,
   and the session stays as it was. This clause is provisional; a provider that
@@ -454,8 +458,9 @@ A session in legacy or observe is in state **Legacy**
 
 - **[cap: will]** With `heartbeat_timeout_ms` above 0, an observe-regime
   provider is in loss when no `HeartbeatRequest` has arrived for that long, on a
-  monotonic clock, counted from the last heartbeat or the last accepted
-  SetWill, whichever is latest. With `heartbeat_timeout_ms` 0 there is no
+  monotonic clock, counted from the last heartbeat or the last SetWill that
+  began a generation (§13.2), whichever is latest. An idempotent repeat is
+  accepted but does not restart the timer. With `heartbeat_timeout_ms` 0 there is no
   silence timer.
 - **[cap: will]** Other requests do not count: the runtime's poll threads can
   keep reading while the thread that sends heartbeats is stuck.
@@ -477,7 +482,10 @@ A session in legacy or observe is in state **Legacy**
   legacy and observe regimes its `HeartbeatResponse` carries
   `state = SESSION_STATE_LEGACY`, the session's `regime`, and the `generation`
   of the last accepted SetWill (0 before one). It carries a `report` only as
-  §13.3 says, and leaves `stop_revision` and `held` unset.
+  §13.3 says.
+- **[cap: will]** *Stage 1:* stage 1 does not define `stop_revision` or `held`
+  in the legacy and observe regimes, and a client MUST NOT rely on them there. A
+  later stage may count observe-regime losses in `stop_revision`.
 
 ### 13.5 Session end
 

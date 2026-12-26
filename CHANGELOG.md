@@ -14,16 +14,20 @@ All notable changes to the Anolis Device Provider Protocol (ADPP) are documented
   `heartbeat = 18`. The field numbers are final. A provider advertises the
   capability with Hello metadata `supports_will` (absent ⇒ `"false"`).
   `semantics.md` §13 specifies the observe regime: SetWill with no calls, the
-  silence timer, a loss reported once in a heartbeat reply, the refusal of
-  `REGIME_UNSPECIFIED` and `REGIME_LEGACY`, and the stage-1 refusal of
-  `REGIME_ENFORCE`, each with `CODE_INVALID_ARGUMENT`. Its clauses may
-  change until controller-loss stage 2. The enforce-regime requests
+  silence timer (counted from the last heartbeat or the SetWill that began a
+  generation), a loss reported once in a heartbeat reply, and the stage-1
+  refusals with `CODE_INVALID_ARGUMENT` of `REGIME_UNSPECIFIED`,
+  `REGIME_LEGACY`, `REGIME_ENFORCE` and an observe SetWill with calls. Stage 1
+  does not define `HeartbeatResponse.stop_revision` or `held` in these
+  regimes. The §13 clauses may change until controller-loss stage 2. The enforce-regime requests
   (EnterStop, Resume, Release) are not defined yet; oneof numbers 19 to 21 are
   kept for them.
 - Conformance: a manifest can list optional `capabilities` (`["will"]`); a test
   marked `capability(name)` runs only when its capability is listed and is
   skipped otherwise, at any conformance level. An unknown capability is
-  rejected. `test_will.py` checks the observe regime against a provider that
+  rejected, and so is a `capability` marker that names no known capability.
+  `versioning.md` classifies introducing a capability as MINOR.
+  `test_will.py` checks the observe regime against a provider that
   declares `will`, and the self-tests run it against a scripted provider.
 - Conformance: a provider's manifest can name a `[deadline_probe]`, a function
   whose call changes a signal, and the L2 test

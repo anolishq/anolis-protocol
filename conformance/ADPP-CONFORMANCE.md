@@ -221,26 +221,32 @@ capabilities = ["will"]
 A test marked `capability(name)` runs only for a provider whose manifest lists
 `name`, and is reported skipped otherwise. A manifest that lists a capability
 this harness does not know is rejected, so a typo cannot skip a capability's
-tests and pass. The harness knows one capability:
+tests and pass. A `capability` marker in the harness itself that does not name
+exactly one known capability is a collection error. The harness knows one
+capability:
 
 - **`will`** (`test_will.py`, provisional, semantics.md §13): the observe regime
   of the controller-loss capability. Hello advertises `supports_will="true"`;
-  Heartbeat before any SetWill reports `SESSION_STATE_LEGACY` and
-  `REGIME_LEGACY`; SetWill(`REGIME_OBSERVE`, no calls) is accepted, and so is a
+  Heartbeat before any SetWill reports `SESSION_STATE_LEGACY`, `REGIME_LEGACY`
+  and generation 0; SetWill(`REGIME_OBSERVE`, no calls) is accepted, and so is a
   repeat with the same generation; a lower generation, the same generation with a
   different will, a lower regime, `REGIME_UNSPECIFIED` or `REGIME_LEGACY` from
-  Legacy, and `REGIME_ENFORCE` (the stage-1 clause) are
-  refused `CODE_INVALID_ARGUMENT` and leave the session unchanged; Heartbeat in
+  Legacy, an observe SetWill with calls, and `REGIME_ENFORCE` (the stage-1
+  clauses) are refused `CODE_INVALID_ARGUMENT` and leave the session unchanged; Heartbeat in
   the observe regime reports `SESSION_STATE_LEGACY`, `REGIME_OBSERVE` and the
-  generation; after 0.9 s of silence on a 300 ms `heartbeat_timeout_ms`, with
+  generation; after 3 s of silence on a 1 s `heartbeat_timeout_ms`, with
   GetHealth requests in between, the next heartbeat's reply carries one
-  `EpisodeReport` with `CAUSE_HEARTBEAT_SILENCE`, `DISPOSITION_CANCELLED` and no
-  outcomes, and the reply after it carries none; a repeated SetWill does not
-  restart the silence timer.
+  `EpisodeReport` with episode 1, `CAUSE_HEARTBEAT_SILENCE`,
+  `DISPOSITION_CANCELLED` and no outcomes, and the reply after it carries none;
+  a second silence after that gives one report with episode 2, then none; a
+  repeated SetWill does not restart the silence timer (two waits of 0.7 s).
+  `HeartbeatResponse.stop_revision` and `held` are not checked: stage 1 does
+  not define them in these regimes.
 
   Not exercised: the buffered-frames rule of the silence timer (it needs a
   provider that stalls on purpose), `heartbeat_timeout_ms` 0, and the enforce
-  regime. The `REGIME_ENFORCE` refusal test will change when a later stage
+  regime. The stage-1 refusal tests (`REGIME_ENFORCE`, an observe SetWill with
+  calls) may change when a later stage
   specifies the enforce regime.
 
 ## Provider-side concerns (#25)

@@ -23,7 +23,7 @@ from pathlib import Path
 import pytest
 
 from .client import AdppClient
-from .profiles import load_profile
+from .profiles import SUPPORTED_CAPABILITIES, load_profile
 
 _PROVIDER_OPTS = ("--provider-bin", "--provider-config", "--provider-profile")
 
@@ -160,15 +160,29 @@ def pytest_collection_modifyitems(
 
     # Capability gating: a test marked capability(name) tests an optional
     # capability (semantics.md "[cap: <name>]"), at any level. It runs only when
-    # the manifest lists the capability, and is reported skipped otherwise.
+    # the manifest lists the capability, and is reported skipped otherwise. A
+    # marker without a known name is a harness bug: it would skip or run the test
+    # silently, so it fails collection.
     for item in items:
         marker = item.get_closest_marker("capability")
-        if marker and marker.args and marker.args[0] not in profile.capabilities:
+        if marker is None:
+            continue
+        name = capability_name(item.nodeid, marker)
+        if name not in profile.capabilities:
             item.add_marker(
-                pytest.mark.skip(
-                    reason=f"capability {marker.args[0]!r} not in the manifest's capabilities"
-                )
+                pytest.mark.skip(reason=f"capability {name!r} not in the manifest's capabilities")
             )
+
+
+def capability_name(nodeid: str, marker: pytest.Mark) -> str:
+    """The capability a ``capability(name)`` marker names; a UsageError unless it
+    names exactly one capability this harness knows."""
+    if len(marker.args) != 1 or marker.kwargs or marker.args[0] not in SUPPORTED_CAPABILITIES:
+        raise pytest.UsageError(
+            f"{nodeid}: a capability marker takes one of {sorted(SUPPORTED_CAPABILITIES)}; "
+            f"got args {marker.args!r}, kwargs {marker.kwargs!r}"
+        )
+    return marker.args[0]
 
 
 @pytest.fixture(scope="session")

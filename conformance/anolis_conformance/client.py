@@ -275,11 +275,13 @@ class AdppClient:
         generation: int,
         regime: int,
         heartbeat_timeout_ms: int = 0,
+        calls: Sequence[Any] = (),
     ) -> Any:
         req = self.protocol.Request(request_id=self._request_id())
         req.set_will.generation = generation
         req.set_will.regime = regime
         req.set_will.heartbeat_timeout_ms = heartbeat_timeout_ms
+        req.set_will.calls.extend(calls)
         return self.send_request(req)
 
     def heartbeat(self) -> Any:

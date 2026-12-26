@@ -2,7 +2,8 @@
 
 The provisional controller-loss clauses of `semantics.md` §13 that stage 1
 needs: `supports_will`, SetWill in the observe regime with no calls, the
-stage-1 refusal of `REGIME_ENFORCE`, Heartbeat in Legacy, and the observe-regime
+stage-1 refusals (`REGIME_UNSPECIFIED`, `REGIME_LEGACY`, `REGIME_ENFORCE`, and
+an observe SetWill with calls), Heartbeat in Legacy, and the observe-regime
 silence timer and its report. The whole module is marked `capability("will")`,
 so it runs only for a provider whose manifest lists `will` in `capabilities`,
 at any conformance level, and is skipped otherwise.
@@ -21,9 +22,10 @@ from .checks import assert_status_present
 
 pytestmark = pytest.mark.capability("will")
 
-# A short silence timeout keeps the timer tests quick. The waits around it are
-# wide margins, for a provider whose timer ticks coarsely or a loaded CI host.
-_TIMEOUT_MS = 300
+# The silence timeout of the timer tests. A conformant provider fails only if the
+# runner stalls longer than this between a SetWill or heartbeat and the next
+# heartbeat; the silences waited are three times it.
+_TIMEOUT_MS = 1000
 _SILENT_S = 3 * _TIMEOUT_MS / 1000.0
 # A timeout no test outlasts, for the tests that need no loss.
 _LONG_TIMEOUT_MS = 60_000
@@ -81,6 +83,7 @@ def test_will_heartbeat_in_legacy(ready_client, protocol, codes, status_text) ->
     hb = _heartbeat(ready_client, codes, status_text)
     assert hb.state == protocol.SESSION_STATE_LEGACY, protocol.SessionState.Name(hb.state)
     assert hb.regime == protocol.REGIME_LEGACY, protocol.Regime.Name(hb.regime)
+    assert hb.generation == 0, f"generation {hb.generation} before any SetWill"
     assert not hb.HasField("report"), f"report before any SetWill: {hb.report}"
 
 
@@ -148,6 +151,23 @@ def test_will_set_will_regime_not_sent_refused(ready_client, protocol, codes, st
     )
 
 
+def test_will_set_will_observe_with_calls_refused(ready_client, protocol, codes, status_text) -> None:
+    # Stage 1 (semantics.md §13.2): the observe regime runs no calls, and a
+    # SetWill that carries one is refused without validating it.
+    _observe(ready_client, protocol, codes, status_text, generation=5)
+    call = protocol.WillCall(
+        delay_ms=0, budget_ms=1000,
+        call=protocol.CallRequest(device_id="will_probe_device", function_id=1),
+    )
+    resp = ready_client.set_will(
+        generation=6, regime=protocol.REGIME_OBSERVE, heartbeat_timeout_ms=_LONG_TIMEOUT_MS,
+        calls=[call],
+    )
+    _assert_refused_and_unchanged(
+        ready_client, protocol, codes, status_text, resp, 5, "an observe SetWill with calls"
+    )
+
+
 def test_will_set_will_enforce_refused_in_stage_1(ready_client, protocol, codes, status_text) -> None:
     # Provisional (semantics.md §13.2): a provider that does not implement the
     # enforce regime refuses it.
@@ -160,19 +180,16 @@ def test_will_set_will_enforce_refused_in_stage_1(ready_client, protocol, codes,
     )
 
 
-def test_will_observe_silence_reported_once(ready_client, protocol, codes, status_text) -> None:
-    _observe(ready_client, protocol, codes, status_text, generation=2, timeout_ms=_TIMEOUT_MS)
-    hb = _heartbeat(ready_client, codes, status_text)
-    assert not hb.HasField("report"), f"report with no silence: {hb.report}"
-
-    # Other requests do not count as heartbeats: keep the session busy with
-    # GetHealth through the silence.
+def _silence_then_report(client, protocol, codes, status_text, generation, episode):
+    """Stay silent for _SILENT_S, with GetHealth in between (other requests do not
+    count as heartbeats), then require the next heartbeat's reply to carry the
+    loss once and the reply after it none."""
     end = time.monotonic() + _SILENT_S
     while time.monotonic() < end:
-        assert ready_client.get_health().status.code == codes.OK
+        assert client.get_health().status.code == codes.OK
         time.sleep(_TIMEOUT_MS / 4000.0)
 
-    hb = _heartbeat(ready_client, codes, status_text)
+    hb = _heartbeat(client, codes, status_text)
     assert hb.HasField("report"), (
         f"no EpisodeReport after {_SILENT_S:.1f} s without a heartbeat "
         f"(heartbeat_timeout_ms {_TIMEOUT_MS}; GetHealth in between does not count)"
@@ -185,25 +202,39 @@ def test_will_observe_silence_reported_once(ready_client, protocol, codes, statu
         protocol.EpisodeReport.Disposition.Name(report.disposition)
     )
     assert len(report.outcomes) == 0, f"observe-regime report with outcomes: {report.outcomes}"
-    assert report.episode >= 1, "episodes count from 1"
-    assert report.generation == 2
+    assert report.episode == episode, f"episode {report.episode}, expected {episode}"
+    assert report.generation == generation
     assert hb.state == protocol.SESSION_STATE_LEGACY, protocol.SessionState.Name(hb.state)
     assert hb.regime == protocol.REGIME_OBSERVE, protocol.Regime.Name(hb.regime)
 
-    hb = _heartbeat(ready_client, codes, status_text)
+    hb = _heartbeat(client, codes, status_text)
     assert not hb.HasField("report"), f"the loss was reported twice: {hb.report}"
+
+
+def test_will_observe_silence_reported_once(ready_client, protocol, codes, status_text) -> None:
+    _observe(ready_client, protocol, codes, status_text, generation=2, timeout_ms=_TIMEOUT_MS)
+    hb = _heartbeat(ready_client, codes, status_text)
+    assert not hb.HasField("report"), f"report with no silence: {hb.report}"
+    _silence_then_report(ready_client, protocol, codes, status_text, generation=2, episode=1)
+
+
+def test_will_observe_second_silence_is_episode_2(ready_client, protocol, codes, status_text) -> None:
+    # The heartbeat that took the first report restarts the timer, so a second
+    # silence is a new episode (semantics.md §13.3).
+    _observe(ready_client, protocol, codes, status_text, generation=2, timeout_ms=_TIMEOUT_MS)
+    _silence_then_report(ready_client, protocol, codes, status_text, generation=2, episode=1)
+    _silence_then_report(ready_client, protocol, codes, status_text, generation=2, episode=2)
 
 
 def test_will_repeat_set_will_does_not_restart_silence(
     ready_client, protocol, codes, status_text
 ) -> None:
-    # The timer runs from the first accepted SetWill of a generation. Each wait is
-    # 300 ms below the timeout, their sum 400 ms above it.
-    timeout_ms = 1000
-    part = 0.7 * timeout_ms / 1000.0
-    _observe(ready_client, protocol, codes, status_text, generation=2, timeout_ms=timeout_ms)
+    # The timer runs from the SetWill that began the generation. Each wait is
+    # 0.7 of the timeout, their sum 1.4 of it.
+    part = 0.7 * _TIMEOUT_MS / 1000.0
+    _observe(ready_client, protocol, codes, status_text, generation=2, timeout_ms=_TIMEOUT_MS)
     time.sleep(part)
-    _observe(ready_client, protocol, codes, status_text, generation=2, timeout_ms=timeout_ms)
+    _observe(ready_client, protocol, codes, status_text, generation=2, timeout_ms=_TIMEOUT_MS)
     time.sleep(part)
     hb = _heartbeat(ready_client, codes, status_text)
     assert hb.HasField("report"), (
