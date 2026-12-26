@@ -108,14 +108,17 @@ and are what make the verifier trustworthy. They cover:
   garbage with `CODE_OK`, with `CODE_UNSPECIFIED`, or with a response-then-crash
   — each must be rejected, while a framed *error* response is accepted;
 - **the profile loader** — valid manifests, defaults, and every rejection path
-  (missing/invalid fields, unknown keys, malformed TOML);
+  (missing/invalid fields, unknown keys, unknown capabilities, malformed TOML);
 - **the `GetHealth` validator** (`checks.assert_get_health`) against every bad
   response shape;
 - **end to end** — the console script run in provider mode against a small
   scripted provider, once conformant and once with one misbehavior switched on,
   requiring `PASSED` and then `FAILED` (not `SKIPPED`): `GetHealth` without
   `ProviderHealth`, a crash on `--config-schema` or `--check-host`, a Hello level
-  that disagrees with an L1 manifest, and `--check-config` accepting any config.
+  that disagrees with an L1 manifest, and `--check-config` accepting any config;
+- **capability `will`** — every `test_will.py` test against a scripted
+  observe-regime provider: `PASSED` when the manifest lists `will`, `SKIPPED`
+  when it does not, and `FAILED` with one misbehavior switched on per test.
 
 The CI also asserts at the command level that a misconfigured invocation (no
 mode, partial provider args, or a waiver targeting a non-executable-profile test)
@@ -130,6 +133,8 @@ this repo ships only the schema + loader, never a provider's data. Pass it with
 ```toml
 provider_name = "anolis-provider-<name>"    # required; asserted against Hello
 has_mock_devices = true                     # optional, default true
+conformance_level = 1                       # optional, default 1; see Conformance levels
+capabilities = ["will"]                     # optional, default []; see Capabilities
 
 [waivers]                                   # test base-name -> reason (issue link)
 test_cli_version_flag = "no --version (<owner>/<repo>#<issue-number>)"
@@ -202,6 +207,40 @@ with a provider-specific fixture; the suite does not claim these:
   the hint-free reads between them succeed. A provider that serves cached values
   but answers a hinted read only from the bus fails it whenever the bus is down:
   under §7.3 the cached value is the best available one.
+
+## Capabilities
+
+A capability is an optional contract a provider takes on at any conformance
+level (`docs/semantics.md`, clauses tagged `[cap: <name>]`). A provider declares
+the capabilities it implements in its manifest:
+
+```toml
+capabilities = ["will"]
+```
+
+A test marked `capability(name)` runs only for a provider whose manifest lists
+`name`, and is reported skipped otherwise. A manifest that lists a capability
+this harness does not know is rejected, so a typo cannot skip a capability's
+tests and pass. The harness knows one capability:
+
+- **`will`** (`test_will.py`, provisional, semantics.md §13): the observe regime
+  of the controller-loss capability. Hello advertises `supports_will="true"`;
+  Heartbeat before any SetWill reports `SESSION_STATE_LEGACY` and
+  `REGIME_LEGACY`; SetWill(`REGIME_OBSERVE`, no calls) is accepted, and so is a
+  repeat with the same generation; a lower generation, the same generation with a
+  different will, a lower regime, and `REGIME_ENFORCE` (the stage-1 clause) are
+  refused `CODE_INVALID_ARGUMENT` and leave the session unchanged; Heartbeat in
+  the observe regime reports `SESSION_STATE_LEGACY`, `REGIME_OBSERVE` and the
+  generation; after 0.9 s of silence on a 300 ms `heartbeat_timeout_ms`, with
+  GetHealth requests in between, the next heartbeat's reply carries one
+  `EpisodeReport` with `CAUSE_HEARTBEAT_SILENCE`, `DISPOSITION_CANCELLED` and no
+  outcomes, and the reply after it carries none; a repeated SetWill does not
+  restart the silence timer.
+
+  Not exercised: the buffered-frames rule of the silence timer (it needs a
+  provider that stalls on purpose), `heartbeat_timeout_ms` 0, and the enforce
+  regime. The `REGIME_ENFORCE` refusal test will change when a later stage
+  specifies the enforce regime.
 
 ## Provider-side concerns (#25)
 

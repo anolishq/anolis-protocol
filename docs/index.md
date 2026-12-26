@@ -29,6 +29,8 @@ ADPP v1 defines:
 - Calling device functions (`Call`)
 - Reporting provider and device health (`GetHealth`)
 - Signaling provider startup readiness (`WaitReady`)
+- Reporting controller loss (`SetWill` / `Heartbeat`; capability `will`,
+  provisional, observe regime only)
 
 ADPP v1 explicitly does **not** define:
 
@@ -57,6 +59,7 @@ These concerns are handled by Anolis or deployment-specific infrastructure.
 - `readiness.proto` — `WaitReady` request/response
 - `types.proto` — `Device`, `CapabilitySet`, `FunctionSpec`, `ArgSpec`
 - `value.proto` — `Value`, `ValueType`
+- `will.proto` — `SetWill` / `Heartbeat` / `EpisodeReport` (capability `will`)
 
 **Docs**:
 

@@ -6,6 +6,24 @@ All notable changes to the Anolis Device Provider Protocol (ADPP) are documented
 
 ### Added
 
+- **Controller-loss messages for the observe regime** (capability `will`,
+  provisional; #116, anolishq/anolis#985). New `will.proto` defines
+  `SetWillRequest`/`SetWillResponse`, `WillCall`, `Regime`,
+  `HeartbeatRequest`/`HeartbeatResponse`, `SessionState`, `EpisodeReport` and
+  `CallOutcome`, and the `Request`/`Response` oneofs gain `set_will = 17` and
+  `heartbeat = 18`. The field numbers are final. A provider advertises the
+  capability with Hello metadata `supports_will` (absent ⇒ `"false"`).
+  `semantics.md` §13 specifies the observe regime: SetWill with no calls, the
+  silence timer, a loss reported once in a heartbeat reply, and the stage-1
+  refusal of `REGIME_ENFORCE` with `CODE_INVALID_ARGUMENT`. Its clauses may
+  change until controller-loss stage 2. The enforce-regime requests
+  (EnterStop, Resume, Release) are not defined yet; oneof numbers 19 to 21 are
+  kept for them.
+- Conformance: a manifest can list optional `capabilities` (`["will"]`); a test
+  marked `capability(name)` runs only when its capability is listed and is
+  skipped otherwise, at any conformance level. An unknown capability is
+  rejected. `test_will.py` checks the observe regime against a provider that
+  declares `will`, and the self-tests run it against a scripted provider.
 - Conformance: a provider's manifest can name a `[deadline_probe]`, a function
   whose call changes a signal, and the L2 test
   `test_l2_expired_deadline_never_invokes_the_function` then checks that a call

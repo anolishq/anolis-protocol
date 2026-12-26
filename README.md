@@ -90,7 +90,8 @@ anolis-protocol/
 │               ├── health.proto      # ProviderHealth / DeviceHealth
 │               ├── readiness.proto   # WaitReady request/response
 │               ├── types.proto       # Device, CapabilitySet, FunctionSpec, ArgSpec
-│               └── value.proto       # Value, ValueType
+│               ├── value.proto       # Value, ValueType
+│               └── will.proto        # SetWill / Heartbeat / EpisodeReport (capability will)
 ├── conformance/            # generic ADPP conformance harness (shipped in the wheel)
 │   ├── anolis_conformance/ # AdppClient, spec, checks, the three contract suites
 │   └── ADPP-CONFORMANCE.md # how to run it (non-normative)

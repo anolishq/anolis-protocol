@@ -42,6 +42,11 @@ def pytest_configure(config: pytest.Config) -> None:
         "conformance_level(n): runs only when the provider's declared conformance_level "
         ">= n. Untagged tests are level 1.",
     )
+    config.addinivalue_line(
+        "markers",
+        "capability(name): runs only when the provider's manifest lists name in "
+        "capabilities; skipped otherwise.",
+    )
 
     # The gating set excludes experimental checks unless the caller selects
     # markers with -m. Applied here, not in the console script, so loading the
@@ -152,6 +157,18 @@ def pytest_collection_modifyitems(
         config.hook.pytest_deselected(items=above_level)
         skip = set(above_level)
         items[:] = [i for i in items if i not in skip]
+
+    # Capability gating: a test marked capability(name) tests an optional
+    # capability (semantics.md "[cap: <name>]"), at any level. It runs only when
+    # the manifest lists the capability, and is reported skipped otherwise.
+    for item in items:
+        marker = item.get_closest_marker("capability")
+        if marker and marker.args and marker.args[0] not in profile.capabilities:
+            item.add_marker(
+                pytest.mark.skip(
+                    reason=f"capability {marker.args[0]!r} not in the manifest's capabilities"
+                )
+            )
 
 
 @pytest.fixture(scope="session")

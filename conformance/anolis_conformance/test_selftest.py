@@ -421,6 +421,14 @@ def test_selftest_profile_loader_defaults(tmp_path) -> None:
     p = load_profile(f)
     assert p.has_mock_devices is True and p.known_xfails == {}
     assert p.conformance_level == 1  # default
+    assert p.capabilities == frozenset()  # default
+
+
+def test_selftest_profile_loader_reads_capabilities(tmp_path) -> None:
+    f = tmp_path / "caps.toml"
+    f.write_text('provider_name = "x"\ncapabilities = ["will"]\n')
+    load_profile.cache_clear()
+    assert load_profile(f).capabilities == frozenset({"will"})
 
 
 @pytest.mark.parametrize(
@@ -436,6 +444,9 @@ def test_selftest_profile_loader_defaults(tmp_path) -> None:
         'provider_name = "x"\nconformance_level = "2"\n',  # non-int level
         'provider_name = "x"\nconformance_level = true\n',  # bool is not a level
         'provider_name = "x"\nconformance_level = 3\n',  # above harness-supported max
+        'provider_name = "x"\ncapabilities = "will"\n',  # not a list
+        'provider_name = "x"\ncapabilities = [1]\n',  # not strings
+        'provider_name = "x"\ncapabilities = ["wil"]\n',  # unknown capability (typo)
         'provider_name = "x"\n[deadline_probe]\ndevice = "d"\nfunction = "f"\n',  # probe without signal
         'provider_name = "x"\n[deadline_probe]\ndevice = "d"\nfunction = "f"\nsignal = "s"\n',  # no args
         'provider_name = "x"\n[deadline_probe]\ndevice = "d"\nfunction = "f"\nsignal = 3\n',  # non-string
@@ -623,13 +634,21 @@ def _harness_outcome(*args, **kwargs) -> str:
 
 
 def _harness_run(
-    mini_provider: str, tmp_path, mode: str, test_name: str, *, level: int = 1, env: dict | None = None
+    mini_provider: str,
+    tmp_path,
+    mode: str,
+    test_name: str,
+    *,
+    level: int = 1,
+    env: dict | None = None,
+    capabilities: tuple[str, ...] = (),
 ) -> tuple[str, str]:
     """Run one provider-mode test through the console-script entry point and
     return its outcome, passed, failed, skipped or error (from the JUnit report),
     and what the harness printed.
-    ``level`` is the conformance_level the provider's manifest declares; ``env``
-    adds variables to the provider's environment."""
+    ``level`` is the conformance_level the provider's manifest declares,
+    ``capabilities`` the capabilities it lists; ``env`` adds variables to the
+    provider's environment."""
     import subprocess
     import xml.etree.ElementTree as ET
 
@@ -638,6 +657,7 @@ def _harness_run(
     profile = tmp_path / "mini.toml"
     profile.write_text(
         f'provider_name = "mini"\nhas_mock_devices = false\nconformance_level = {level}\n'
+        f"capabilities = [{', '.join(f'{c!r}' for c in capabilities)}]\n"
     )
     report = tmp_path / f"{mode}-{test_name}-{level}.xml"
     env = {**os.environ, "MINI_MODE": mode, **(env or {})}
@@ -1091,3 +1111,160 @@ def test_selftest_l2_deadline_goes_past_a_function_that_always_refuses(
     env = {"MINI_FIRST": "refuses"}
     assert _harness_outcome(dev_provider, tmp_path, "good", test_name, level=2, env=env) == "passed"
     assert _harness_outcome(dev_provider, tmp_path, bad_mode, test_name, level=2, env=env) == "failed"
+
+
+# --- capability will: a scripted observe-regime provider ---
+#
+# A conformant stage-1 [cap: will] provider (semantics.md §13): it advertises
+# supports_will, accepts SetWill in the observe regime with no calls, refuses
+# REGIME_ENFORCE, and runs the silence timer. The timer is checked when a request
+# arrives rather than by a thread; the loss it finds is the same one.
+# MINI_MODE selects one misbehavior.
+
+_WILL_SRC = r'''import os, struct, sys, time
+import protocol_pb2 as p
+mode = os.environ.get("MINI_MODE", "good")
+def read_exact(n):
+    b = b""
+    while len(b) < n:
+        c = sys.stdin.buffer.read(n - len(b))
+        if not c:
+            sys.exit(0)
+        b += c
+    return b
+out = sys.stdout.buffer
+regime, generation, timeout_ms, will = p.REGIME_LEGACY, 0, 0, None
+mark = None             # monotonic time the silence timer counts from
+pending = None          # an observe-regime loss not yet reported
+episodes = 0
+def check_silence(now):
+    global mark, pending, episodes
+    if regime != p.REGIME_OBSERVE or not timeout_ms or mark is None or pending is not None:
+        return
+    if now - mark > timeout_ms / 1000.0:
+        episodes += 1
+        pending = p.EpisodeReport(
+            episode=episodes, generation=generation, revision=1,
+            cause=p.EpisodeReport.CAUSE_HEARTBEAT_SILENCE,
+            disposition=p.EpisodeReport.DISPOSITION_CANCELLED)
+        pending.started_at.GetCurrentTime()
+        if mode == "report_twice":
+            return
+        mark = None     # one loss per silence; the next heartbeat restarts the timer
+while True:
+    req = p.Request(); req.ParseFromString(read_exact(struct.unpack("<I", read_exact(4))[0]))
+    resp = p.Response(); resp.request_id = req.request_id
+    def status(name, message=""):
+        resp.status.code = p.Status.Code.Value(name); resp.status.message = message
+    status("CODE_OK")
+    now = time.monotonic()
+    check_silence(now)
+    kind = req.WhichOneof("payload")
+    if kind == "hello":
+        resp.hello.protocol_version = "v1"; resp.hello.provider_name = "mini"
+        md = resp.hello.metadata
+        md["transport"] = "stdio+uint32_le"; md["max_frame_bytes"] = "1048576"
+        md["supports_wait_ready"] = "false"
+        if mode != "no_supports_will":
+            md["supports_will"] = "true"
+    elif kind == "get_health":
+        resp.get_health.provider.state = p.ProviderHealth.STATE_OK
+        if mode == "other_requests_count":
+            mark = now
+    elif kind == "set_will":
+        w = req.set_will
+        content = (w.heartbeat_timeout_ms, w.regime, tuple(c.SerializeToString() for c in w.calls))
+        refusal = None
+        if w.calls:
+            refusal = "calls are not supported"
+        elif w.regime == p.REGIME_ENFORCE and mode != "accept_enforce":
+            refusal = "the enforce regime is not implemented"
+        elif w.regime < regime and mode != "accept_lower_regime":
+            refusal = "regime below the session's"
+        elif w.generation < generation and mode != "accept_lower_generation":
+            refusal = "generation below the last"
+        elif will is not None and w.generation == generation and content != will \
+                and mode != "accept_changed_will":
+            refusal = "the last generation with a different will"
+        if mode == "apply_then_refuse" and refusal:
+            generation = w.generation
+        if refusal:
+            status("CODE_INVALID_ARGUMENT", refusal)
+        else:
+            repeat = will is not None and w.generation == generation and content == will
+            if not repeat or mode == "repeat_restarts_timer":
+                mark = now
+            regime, generation, timeout_ms, will = w.regime, w.generation, w.heartbeat_timeout_ms, content
+            resp.set_will.SetInParent()
+    elif kind == "heartbeat":
+        hb = resp.heartbeat
+        hb.state = p.SESSION_STATE_ARMED if mode == "wrong_state" and regime == p.REGIME_OBSERVE \
+            else p.SESSION_STATE_LEGACY
+        hb.regime = regime; hb.generation = generation
+        if pending is not None and mode != "no_report":
+            hb.report.CopyFrom(pending)
+        if mode != "report_twice":
+            pending = None
+        mark = now
+    else:
+        status("CODE_UNIMPLEMENTED")
+    data = resp.SerializeToString()
+    out.write(struct.pack("<I", len(data)) + data); out.flush()
+'''
+
+
+@pytest.fixture(scope="session")
+def will_provider(tmp_path_factory) -> str:
+    path = tmp_path_factory.mktemp("will") / "will_provider.py"
+    path.write_text(f"#!{sys.executable}\n{_WILL_SRC}")
+    path.chmod(path.stat().st_mode | stat.S_IEXEC | stat.S_IRWXU)
+    return str(path)
+
+
+_WILL_TESTS = (
+    "test_will_hello_advertises_supports_will",
+    "test_will_heartbeat_in_legacy",
+    "test_will_set_will_observe_accepted",
+    "test_will_heartbeat_in_observe",
+    "test_will_set_will_repeat_accepted",
+    "test_will_set_will_lower_generation_refused",
+    "test_will_set_will_same_generation_different_will_refused",
+    "test_will_set_will_lower_regime_refused",
+    "test_will_set_will_enforce_refused_in_stage_1",
+    "test_will_observe_silence_reported_once",
+    "test_will_repeat_set_will_does_not_restart_silence",
+)
+
+
+@pytest.mark.parametrize("test_name", _WILL_TESTS)
+def test_selftest_will_conformant_provider_passes(will_provider, tmp_path, test_name) -> None:
+    outcome = _harness_outcome(will_provider, tmp_path, "good", test_name, capabilities=("will",))
+    assert outcome == "passed", f"{test_name} must pass a conformant observe-regime provider; got {outcome}"
+
+
+@pytest.mark.parametrize("test_name", _WILL_TESTS)
+def test_selftest_will_skipped_without_the_capability(will_provider, tmp_path, test_name) -> None:
+    # Gated on the manifest, not on Hello: a manifest without the capability
+    # skips the tests even for a provider that advertises supports_will.
+    assert _harness_outcome(will_provider, tmp_path, "good", test_name) == "skipped"
+
+
+@pytest.mark.parametrize(
+    "test_name,bad_mode",
+    [
+        ("test_will_hello_advertises_supports_will", "no_supports_will"),
+        ("test_will_heartbeat_in_observe", "wrong_state"),
+        ("test_will_set_will_lower_generation_refused", "accept_lower_generation"),
+        ("test_will_set_will_lower_generation_refused", "apply_then_refuse"),
+        ("test_will_set_will_same_generation_different_will_refused", "accept_changed_will"),
+        ("test_will_set_will_lower_regime_refused", "accept_lower_regime"),
+        ("test_will_set_will_enforce_refused_in_stage_1", "accept_enforce"),
+        ("test_will_observe_silence_reported_once", "no_report"),
+        ("test_will_observe_silence_reported_once", "report_twice"),
+        ("test_will_observe_silence_reported_once", "other_requests_count"),
+        ("test_will_repeat_set_will_does_not_restart_silence", "repeat_restarts_timer"),
+    ],
+)
+def test_selftest_will_violation_fails(will_provider, tmp_path, test_name, bad_mode) -> None:
+    outcome = _harness_outcome(will_provider, tmp_path, bad_mode, test_name, capabilities=("will",))
+    assert outcome == "failed", f"{test_name} must FAIL a provider in mode {bad_mode}; got {outcome}"
