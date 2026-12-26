@@ -4,6 +4,8 @@ All notable changes to the Anolis Device Provider Protocol (ADPP) are documented
 
 ## [Unreleased]
 
+## [v1.11.0] — 2026-12-26
+
 ### Added
 
 - **Controller-loss messages for the observe regime** (capability `will`,
