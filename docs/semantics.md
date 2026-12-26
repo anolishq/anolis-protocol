@@ -439,8 +439,8 @@ A session in legacy or observe is in state **Legacy**
 - **[cap: will]** *Stage 1:* a SetWill with `REGIME_OBSERVE` that carries
   calls is refused with `CODE_INVALID_ARGUMENT` whatever the calls are, without
   validating them, and changes nothing. An observe will carries no calls,
-  since the observe regime only times and reports silence; calls are validated
-  as in §8.3 once the enforce regime is defined (stage 2).
+  since the observe regime only times and reports silence; an enforce will's
+  calls are validated as in §8.3 (stage 2).
 - **[cap: will]** `generation` is chosen by the runtime and never falls on a
   session. These are `CODE_INVALID_ARGUMENT`: a generation below the last
   one, the last generation with a different will (a different

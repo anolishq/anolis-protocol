@@ -240,8 +240,8 @@ capability:
   `EpisodeReport` with episode 1, `CAUSE_HEARTBEAT_SILENCE`,
   `DISPOSITION_CANCELLED` and no outcomes, and the reply after it carries none;
   a second silence after that gives one report with episode 2, then none; a
-  repeated SetWill does not restart the silence timer (a 2 s timeout, two waits
-  of 1.2 s), and a SetWill that begins a new generation does (a 2 s timeout:
+  repeated SetWill does not restart the silence timer (a 3 s timeout, two waits
+  of 2 s), and a SetWill that begins a new generation does (a 2 s timeout:
   no report 1.2 s after the new generation, one after 3 s more).
   `HeartbeatResponse.stop_revision` and `held` are not checked: stage 1 does
   not define them in these regimes.

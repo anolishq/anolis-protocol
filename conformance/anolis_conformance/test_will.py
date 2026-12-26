@@ -229,15 +229,15 @@ def test_will_observe_second_silence_is_episode_2(ready_client, protocol, codes,
 def test_will_repeat_set_will_does_not_restart_silence(
     ready_client, protocol, codes, status_text
 ) -> None:
-    # The timer runs from the SetWill that began the generation. Its own 2 s
-    # timeout and two 1.2 s waits: a conformant provider sees 2.4 s of silence,
-    # and one that restarts the timer on the repeat slips through only if the
-    # runner stalls 0.8 s or more.
-    timeout_ms = 2000
+    # The timer runs from the SetWill that began the generation. Its own 3 s
+    # timeout and two 2 s waits: a conformant provider sees 4 s of silence, so
+    # its own timer may run 1 s late, and one that restarts the timer on the
+    # repeat slips through only if the runner stalls 1 s or more.
+    timeout_ms = 3000
     _observe(ready_client, protocol, codes, status_text, generation=2, timeout_ms=timeout_ms)
-    time.sleep(1.2)
+    time.sleep(2.0)
     _observe(ready_client, protocol, codes, status_text, generation=2, timeout_ms=timeout_ms)
-    time.sleep(1.2)
+    time.sleep(2.0)
     hb = _heartbeat(ready_client, codes, status_text)
     assert hb.HasField("report"), (
         "no EpisodeReport: a repeated SetWill of the same generation restarted the silence timer"
