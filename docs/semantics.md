@@ -433,6 +433,8 @@ A session in legacy or observe is in state **Legacy**
 - **[cap: will]** The runtime enters the observe regime with a
   `SetWillRequest` whose `regime` is `REGIME_OBSERVE` and whose `calls` is
   empty. It does not send `REGIME_LEGACY`: that is where every session starts.
+  A SetWill whose `regime` is `REGIME_UNSPECIFIED` or `REGIME_LEGACY` is
+  refused with `CODE_INVALID_ARGUMENT` in every regime, and changes nothing.
 - **[cap: will]** `generation` is chosen by the runtime and never falls on a
   session. These are `CODE_INVALID_ARGUMENT`: a generation below the last
   one, the last generation with a different will (a different

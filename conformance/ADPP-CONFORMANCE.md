@@ -228,7 +228,8 @@ tests and pass. The harness knows one capability:
   Heartbeat before any SetWill reports `SESSION_STATE_LEGACY` and
   `REGIME_LEGACY`; SetWill(`REGIME_OBSERVE`, no calls) is accepted, and so is a
   repeat with the same generation; a lower generation, the same generation with a
-  different will, a lower regime, and `REGIME_ENFORCE` (the stage-1 clause) are
+  different will, a lower regime, `REGIME_UNSPECIFIED` or `REGIME_LEGACY` from
+  Legacy, and `REGIME_ENFORCE` (the stage-1 clause) are
   refused `CODE_INVALID_ARGUMENT` and leave the session unchanged; Heartbeat in
   the observe regime reports `SESSION_STATE_LEGACY`, `REGIME_OBSERVE` and the
   generation; after 0.9 s of silence on a 300 ms `heartbeat_timeout_ms`, with

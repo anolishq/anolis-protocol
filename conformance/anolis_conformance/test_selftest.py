@@ -668,7 +668,7 @@ def _harness_run(
             "--provider-bin", mini_provider,
             "--provider-config", str(cfg),
             "--provider-profile", str(profile),
-            "-k", test_name, f"--junitxml={report}", "-p", "no:cacheprovider", "-rs",
+            "-k", test_name.split("[")[0], f"--junitxml={report}", "-p", "no:cacheprovider", "-rs",
         ],
         capture_output=True, text=True, timeout=120, cwd=tmp_path, env=env,
     )
@@ -1175,7 +1175,14 @@ while True:
         w = req.set_will
         content = (w.heartbeat_timeout_ms, w.regime, tuple(c.SerializeToString() for c in w.calls))
         refusal = None
-        if w.calls:
+        not_sent = w.regime in (p.REGIME_UNSPECIFIED, p.REGIME_LEGACY)
+        if (mode == "accept_unspecified_regime" and w.regime == p.REGIME_UNSPECIFIED) or \
+                (mode == "accept_legacy_regime" and w.regime == p.REGIME_LEGACY) or \
+                (mode == "accept_lower_regime" and w.regime < regime):
+            pass
+        elif not_sent:
+            refusal = "regime is not sent"
+        elif w.calls:
             refusal = "calls are not supported"
         elif w.regime == p.REGIME_ENFORCE and mode != "accept_enforce":
             refusal = "the enforce regime is not implemented"
@@ -1230,6 +1237,8 @@ _WILL_TESTS = (
     "test_will_set_will_lower_generation_refused",
     "test_will_set_will_same_generation_different_will_refused",
     "test_will_set_will_lower_regime_refused",
+    "test_will_set_will_regime_not_sent_refused[REGIME_UNSPECIFIED]",
+    "test_will_set_will_regime_not_sent_refused[REGIME_LEGACY]",
     "test_will_set_will_enforce_refused_in_stage_1",
     "test_will_observe_silence_reported_once",
     "test_will_repeat_set_will_does_not_restart_silence",
@@ -1258,6 +1267,8 @@ def test_selftest_will_skipped_without_the_capability(will_provider, tmp_path, t
         ("test_will_set_will_lower_generation_refused", "apply_then_refuse"),
         ("test_will_set_will_same_generation_different_will_refused", "accept_changed_will"),
         ("test_will_set_will_lower_regime_refused", "accept_lower_regime"),
+        ("test_will_set_will_regime_not_sent_refused[REGIME_UNSPECIFIED]", "accept_unspecified_regime"),
+        ("test_will_set_will_regime_not_sent_refused[REGIME_LEGACY]", "accept_legacy_regime"),
         ("test_will_set_will_enforce_refused_in_stage_1", "accept_enforce"),
         ("test_will_observe_silence_reported_once", "no_report"),
         ("test_will_observe_silence_reported_once", "report_twice"),

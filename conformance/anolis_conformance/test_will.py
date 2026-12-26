@@ -51,14 +51,18 @@ def _observe(client, protocol, codes, status_text, generation, timeout_ms=_LONG_
     )
 
 
-def _assert_refused_and_unchanged(client, protocol, codes, status_text, resp, generation, what):
-    """A refused SetWill is CODE_INVALID_ARGUMENT and leaves the session as it was."""
+def _assert_refused_and_unchanged(
+    client, protocol, codes, status_text, resp, generation, what, regime=None
+):
+    """A refused SetWill is CODE_INVALID_ARGUMENT and leaves the session as it was
+    (``regime`` defaults to REGIME_OBSERVE)."""
+    regime = protocol.REGIME_OBSERVE if regime is None else regime
     assert_status_present(resp)
     assert resp.status.code == codes.INVALID_ARGUMENT, (
         f"{what}: expected CODE_INVALID_ARGUMENT, got {status_text(resp)}"
     )
     hb = _heartbeat(client, codes, status_text)
-    assert (hb.regime, hb.generation) == (protocol.REGIME_OBSERVE, generation), (
+    assert (hb.regime, hb.generation) == (regime, generation), (
         f"{what}: the refused SetWill changed the session "
         f"(regime {protocol.Regime.Name(hb.regime)}, generation {hb.generation})"
     )
@@ -128,6 +132,19 @@ def test_will_set_will_lower_regime_refused(ready_client, protocol, codes, statu
     resp = ready_client.set_will(generation=6, regime=protocol.REGIME_LEGACY)
     _assert_refused_and_unchanged(
         ready_client, protocol, codes, status_text, resp, 5, "a regime below the session's"
+    )
+
+
+@pytest.mark.parametrize("name", ["REGIME_UNSPECIFIED", "REGIME_LEGACY"])
+def test_will_set_will_regime_not_sent_refused(ready_client, protocol, codes, status_text, name) -> None:
+    # The runtime sends only OBSERVE or ENFORCE (semantics.md §13.2). From
+    # Legacy, neither regime is below the session's, so this is its own rule.
+    resp = ready_client.set_will(
+        generation=1, regime=protocol.Regime.Value(name), heartbeat_timeout_ms=_LONG_TIMEOUT_MS
+    )
+    _assert_refused_and_unchanged(
+        ready_client, protocol, codes, status_text, resp, 0, f"{name} from Legacy",
+        regime=protocol.REGIME_LEGACY,
     )
 
 

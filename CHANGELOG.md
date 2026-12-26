@@ -14,8 +14,9 @@ All notable changes to the Anolis Device Provider Protocol (ADPP) are documented
   `heartbeat = 18`. The field numbers are final. A provider advertises the
   capability with Hello metadata `supports_will` (absent ⇒ `"false"`).
   `semantics.md` §13 specifies the observe regime: SetWill with no calls, the
-  silence timer, a loss reported once in a heartbeat reply, and the stage-1
-  refusal of `REGIME_ENFORCE` with `CODE_INVALID_ARGUMENT`. Its clauses may
+  silence timer, a loss reported once in a heartbeat reply, the refusal of
+  `REGIME_UNSPECIFIED` and `REGIME_LEGACY`, and the stage-1 refusal of
+  `REGIME_ENFORCE`, each with `CODE_INVALID_ARGUMENT`. Its clauses may
   change until controller-loss stage 2. The enforce-regime requests
   (EnterStop, Resume, Release) are not defined yet; oneof numbers 19 to 21 are
   kept for them.
