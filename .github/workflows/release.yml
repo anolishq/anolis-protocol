@@ -11,7 +11,7 @@ permissions:
 jobs:
   metrics:
     name: Collect metrics
-    uses: anolishq/.github/.github/workflows/metrics.yml@b58b9bb03d10b2930fd752f9407aebdabb167bbc # v3
+    uses: anolishq/.github/.github/workflows/metrics.yml@d6a4ef6b37d19bf0b2a3e23db505014ed21b74f1 # v3
     with:
       tag: ${{ github.ref_name }}
 
@@ -71,7 +71,7 @@ jobs:
         run: python -m build --wheel --outdir dist/
 
       - name: Create GitHub release
-        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3
         with:
           name: "anolis-protocol ${{ steps.version.outputs.version }}"
           body: "Release anolis-protocol ${{ steps.version.outputs.version }} source artifacts."
@@ -95,6 +95,6 @@ jobs:
           path: metrics-out/
 
       - name: Upload metrics.json to release
-        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3
         with:
           files: metrics-out/metrics.json
